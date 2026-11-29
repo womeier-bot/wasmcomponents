@@ -3,7 +3,7 @@
 
 import subprocess
 import shutil
-from tqdm import tqdm
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).parent.parent
@@ -34,7 +34,7 @@ def main():
     correct = []
     incorrect = []
 
-    for wit in tqdm(wit_files):
+    for wit in wit_files:
         # Files in subdirectories of parse-fail are multi-file test scenarios.
         # Only test the root file of each scenario; skip everything else.
         parts = wit.parts
@@ -51,7 +51,10 @@ def main():
         else:
             incorrect.append((wit, ok, expect_fail))
 
-    total = len(wit_files)
+    total = len(correct) + len(incorrect)
+    if not total:
+        print("Error: no runnable WIT test cases found")
+        return 1
     pct = 100 * len(correct) / total
 
     print(f"Results: {len(correct)}/{total} correct ({pct:.1f}%)\n")
@@ -71,6 +74,8 @@ def main():
             for f, ok, ef in false_negatives:
                 print(f"  {f.relative_to(WIT_TESTS)}")
 
+    return 1 if incorrect else 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

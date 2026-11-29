@@ -47,6 +47,8 @@
             runHook preBuild
 
             make
+            rocq check -silent -Q theories wasmcomponents \
+              wasmcomponents.examples.caller_provider_example
             make src/wc-tools
 
             runHook postBuild
@@ -234,8 +236,8 @@ EOF
           packages = [
             wasmcomponents
             pkgs.wasm-tools
+            pkgs.wasmtime
             pkgs.python3
-            (pkgs.python3.withPackages (ps: [ ps.tqdm ]))
           ];
         };
       }

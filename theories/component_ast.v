@@ -7,36 +7,29 @@
     Spec: {{https://github.com/WebAssembly/component-model/blob/9a183e56f5c6cc3217895adf54cc4f62de4fa5c9/design/mvp/Explainer.md#values}}
     *)
 
-From Stdlib Require Import String List.
+From Stdlib Require Import String List NArith.
 Import ListNotations.
 From Wasm Require Import datatypes.
 
-(** * Compatibility aliases for unresolved names
+(** * Core function type syntax
 
-    These names are aligned to the section 2.1 sketch in `PLAN.md` and bridge
-    directly to available WasmCert-Coq datatypes where possible.
+    Core module types are not represented by this alias and are rejected by the
+    initial binary parser. Runtime instances are kept separate from syntax.
 
     Rust: {{https://github.com/bytecodealliance/wasm-tools/blob/cdc92a8f2eb1ef8ec9dbc78fd09f80b96dee282c/crates/wit-component/src/ast.rs}}
     Spec: {{https://github.com/WebAssembly/component-model/blob/9a183e56f5c6cc3217895adf54cc4f62de4fa5c9/design/mvp/Explainer.md#component-types}}
     *)
-Definition core_instance := moduleinst.
 Definition core_type := function_type.
-Definition instance := moduleinst.
-Definition alias := string.
-Definition start := module_start.
-Definition import := module_import.
-Definition export := module_export.
 
 (** ** Canonical string encodings
 
-    The component canonical ABI currently uses UTF-8 encoding for textual
-    lowering options.
+    The three synchronous canonical string encoding options.
 
     Rust: {{https://github.com/bytecodealliance/wasm-tools/blob/cdc92a8f2eb1ef8ec9dbc78fd09f80b96dee282c/crates/wit-component/src/ast.rs#L1}}
     Spec: {{https://github.com/WebAssembly/component-model/blob/9a183e56f5c6cc3217895adf54cc4f62de4fa5c9/design/mvp/Explainer.md#canonical-abi}}
     *)
 Inductive string_encoding :=
-  | StringEncodingUtf8.
+  | StringEncodingUtf8 | StringEncodingUtf16 | StringEncodingCompactUtf16.
 
 (** ** Component Value Types
 
@@ -121,6 +114,46 @@ with canonopt :=
   | CanonOptPostReturn : funcidx -> canonopt
   | CanonOptStringEncoding : string_encoding -> canonopt.
 
+(** Syntax of core instances, not WasmCert runtime module instances.
+    Rust: wasmparser/src/readers/component/instances.rs
+    Spec: design/mvp/Binary.md#instance-definitions *)
+Inductive core_instance :=
+  | CoreInstantiate : N -> list (string * N) -> core_instance
+  | CoreFromExports : list (string * sort * N) -> core_instance.
+
+(** Component external type references. Unsupported value/resource bounds are
+    rejected by the initial parser rather than represented by dummy types.
+    Rust: wasmparser/src/readers/component/imports.rs
+    Spec: design/mvp/Binary.md#import-definitions *)
+Inductive component_typeref :=
+  | CTR : sort -> N -> component_typeref.
+
+(** Component instance definitions retain their argument names, sorts and indices.
+    Rust: wasmparser/src/readers/component/instances.rs
+    Spec: design/mvp/Binary.md#instance-definitions *)
+Inductive instance :=
+  | ComponentInstantiate : N -> list (string * sort * N) -> instance
+  | ComponentFromExports : list (string * sort * N) -> instance.
+
+(** Alias targets preserve index spaces and outer depth.
+    Rust: wasmparser/src/readers/component/aliases.rs
+    Spec: design/mvp/Binary.md#alias-definitions *)
+Inductive alias :=
+  | AliasCoreExport : sort -> N -> string -> alias
+  | AliasExport : sort -> N -> string -> alias
+  | AliasOuter : sort -> N -> N -> alias.
+
+(** Imports, exports and start use component syntax, not core module syntax.
+    Rust: wasmparser/src/readers/component/{imports,exports,start}.rs
+    Spec: design/mvp/Binary.md *)
+Definition import := (string * component_typeref)%type.
+Definition export := (string * sort * N * option component_typeref)%type.
+Record start := {
+  start_func : N;
+  start_args : list N;
+  start_results : N
+}.
+
 (** ** Component definition
 
     A complete component, including embedded core modules, nested components,
@@ -130,15 +163,16 @@ with canonopt :=
     Spec: {{https://github.com/WebAssembly/component-model/blob/9a183e56f5c6cc3217895adf54cc4f62de4fa5c9/design/mvp/Explainer.md#components}}
     *)
 Inductive component : Type :=
-  | Build_component
-      (comp_core_modules : list module)
-      (comp_core_instances : list core_instance)
-      (comp_core_types : list core_type)
-      (comp_components : list component)
-      (comp_instances : list instance)
-      (comp_aliases : list alias)
-      (comp_types : list component_type)
-      (comp_canons : list canon)
-      (comp_start : option start)
-      (comp_imports : list import)
-      (comp_exports : list export).
+  | Build_component : list component_decl -> component
+with component_decl : Type :=
+  | DeclCoreModule : module -> component_decl
+  | DeclCoreInstance : core_instance -> component_decl
+  | DeclCoreType : core_type -> component_decl
+  | DeclComponent : component -> component_decl
+  | DeclInstance : instance -> component_decl
+  | DeclAlias : alias -> component_decl
+  | DeclType : component_type -> component_decl
+  | DeclCanon : canon -> component_decl
+  | DeclStart : start -> component_decl
+  | DeclImport : import -> component_decl
+  | DeclExport : export -> component_decl.

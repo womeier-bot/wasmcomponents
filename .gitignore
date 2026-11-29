@@ -9,6 +9,7 @@
 *.aux
 .*.aux
 *.crashcoqide
+.lia.cache
 Makefile.coq
 Makefile.coq.conf
 Makefile.rocq

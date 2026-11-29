@@ -2,6 +2,47 @@ WIP formalisation of the Wasm component standard
 
 Most of the code is written by LLMs and is experimental, it is not intended to be used by others.
 
+## Component execution and verification
+
+The first executable fixture is
+[`examples/caller-provider`](examples/caller-provider): two component instances
+wired with explicit instantiation and canonical lift/lower, without merging or
+multi-memory.
+
+```sh
+# Test the conformance runners themselves (standard-library Python only).
+make test-runners
+
+# Compare the same binary in Wasmtime and the extracted Rocq executor.
+nix develop .#test-shell --command python3 testing/test_execution.py
+
+# Check the explicitly selected, pinned upstream component parser cases.
+nix develop .#test-shell --command python3 testing/test_component_subset.py
+```
+
+The parser retains ordered declarations and real indices/arguments; unsupported
+syntax is rejected rather than replaced with placeholders. The initial executor
+handles an acyclic, memory-free synchronous `u32` subset, using WasmCert for core
+instantiation and execution. It does not merge or rewrite the original modules.
+
+`caller_provider_correct` proves the concrete fixture's interaction returns
+`(a - b) mod 2^32` for all valid `u32` inputs, through actual WasmCert core
+reductions and canonical scalar conversions. This is **not a verification of the
+whole component standard**. See [VERIFICATION.md](VERIFICATION.md) for the exact
+theorem, inherited assumptions, executable subset, and remaining proof gaps.
+
+The upstream parser test runners use the pinned `wasm-tools` submodule:
+
+```sh
+git submodule update --init submodules/wasm-tools
+nix develop .#test-shell --command python3 testing/test_parser.py
+nix develop .#test-shell --command python3 testing/test_component_parser.py
+```
+
+Both runners fail on mismatches. These are parser checks, not execution,
+full validation, or composition proofs. The full upstream corpus is not yet a
+CI gate; `test_component_subset.py` gates an explicit initial parser profile.
+
 ## Usage
 ```
 # build package

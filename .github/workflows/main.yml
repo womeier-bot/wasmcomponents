@@ -29,3 +29,12 @@ jobs:
       - name: Run test
         run: |
           nix develop .#test-shell --command python3 ./testing/test_parser.py
+
+      - name: Test conformance runners
+        run: nix develop .#test-shell --command python3 -m unittest discover -s testing -p test_runners.py
+
+      - name: Compare Rocq component execution with Wasmtime
+        run: nix develop .#test-shell --command python3 testing/test_execution.py
+
+      - name: Test pinned upstream component parser subset
+        run: nix develop .#test-shell --command python3 testing/test_component_subset.py
