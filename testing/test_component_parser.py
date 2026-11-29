@@ -4,8 +4,8 @@
 import subprocess
 import shutil
 import tempfile
+import sys
 from pathlib import Path
-from tqdm import tqdm
 
 
 REPO_ROOT = Path(__file__).parent.parent
@@ -75,20 +75,28 @@ def main():
         expect_fail = "parse-fail" in parts
         test_plan.append((wat_file, expect_fail))
 
+    if not test_plan:
+        print("Error: no runnable component test cases found")
+        return 1
+
     correct = []
     incorrect = []
+    assembly_failures = []
 
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_dir = Path(tmpdir)
 
-        for wat_file, expect_fail in tqdm(test_plan):
+        for wat_file, expect_fail in test_plan:
             wasm_file = to_temp_wasm(wat_file, tmp_dir)
             parse_result = subprocess.run(
                 [WASM_TOOLS, "parse", "-o", str(wasm_file), str(wat_file)],
-                capture_output=True,
+                capture_output=True, text=True,
             )
             if parse_result.returncode != 0:
-                ok = False
+                # A text assembly failure is not evidence that our binary
+                # parser correctly rejected the input: it was never invoked.
+                assembly_failures.append((wat_file, parse_result.stderr or ""))
+                continue
             else:
                 result = subprocess.run(
                     [parser_cmd, "--component", str(wasm_file)], capture_output=True
@@ -120,6 +128,15 @@ def main():
             for f, ok, ef in false_negatives:
                 print(f"  {f.relative_to(REPO_ROOT)}")
 
+    if assembly_failures:
+        print("Assembly failed; binary parser was not tested:")
+        for path, error in assembly_failures:
+            print(f"  {path.relative_to(REPO_ROOT)}")
+            if error:
+                print(error.rstrip())
+
+    return 1 if incorrect or assembly_failures else 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

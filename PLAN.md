@@ -1,5 +1,14 @@
 # Rocq Formalization of the Wasm Component Model
 
+## Current executable/verified baseline
+
+The memory-free caller/provider fixture now has ordered binary syntax, a
+WasmCert-backed scalar executor, and a concrete universal-input composition
+proof. See [VERIFICATION.md](VERIFICATION.md) for the checked theorem, inherited
+assumptions, test profile, and remaining semantics/refinement gaps. The phases
+below are a roadmap, not a list of completed features. Multi-memory is excluded
+from this work.
+
 ## Overview
 
 This project formalizes the WebAssembly Component Model in Rocq, building on

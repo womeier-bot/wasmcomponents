@@ -58,4 +58,13 @@ run_tests: src/wc-tools
 run_tests_components: src/wc-tools
 	python3 testing/test_component_parser.py
 
-.PHONY: all rocq clean install docs run_tests run_tests_components
+test-runners:
+	python3 -m unittest discover -s testing -p test_runners.py
+
+test-execution-reference:
+	python3 testing/test_execution.py
+
+test-component-subset:
+	python3 testing/test_component_subset.py
+
+.PHONY: all rocq clean install docs run_tests run_tests_components test-runners test-execution-reference test-component-subset

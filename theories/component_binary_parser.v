@@ -1,522 +1,283 @@
-(** * Component binary parser (strict mode).
-
-    This parser handles a strict subset of the WebAssembly component binary
-    format. It returns explicit error strings for unsupported constructs and
-    malformed payloads.
-
-    Rust: https://github.com/bytecodealliance/wasm-tools
-    Spec: https://github.com/WebAssembly/component-model/blob/9a183e56f5c6cc3217895adf54cc4f62de4fa5c9/design/mvp/Explainer.md#binary-format
-    *)
+(** Strict, ordered component binary parsing for the synchronous scalar subset.
+    Unsupported syntax is an error; no declaration is replaced by a placeholder.
+    Rust: wasm-tools@cdc92a8/crates/wasmparser/src/readers/component/
+    Spec: component-model@9a183e5/design/mvp/Binary.md *)
 From Stdlib Require Import String List NArith ZArith.
 From compcert Require Import Integers.
-From Wasm Require Import datatypes binary_format_parser pp.
+From Wasm Require Import datatypes binary_format_parser pp utf8.
 From wasmcomponents Require Import component_ast.
-
 Import ListNotations.
 Open Scope N_scope.
-Open Scope bool_scope.
-Open Scope byte_scope.
+Open Scope string_scope.
+Open Scope N_scope.
 
 Definition component_result (A : Type) : Type := A + string.
-
 Definition component_ok {A} (x : A) : component_result A := inl x.
 Definition component_err {A} (msg : string) : component_result A := inr msg.
+Definition parser (A : Type) := list byte -> option (A * list byte).
+Definition bind {A B} (p : parser A) (f : A -> parser B) : parser B :=
+  fun bs => match p bs with Some (x, rest) => f x rest | None => None end.
+Definition pure {A} (x : A) : parser A := fun bs => Some (x, bs).
+Notation "'letp' x ':=' p 'in' q" := (bind p (fun x => q))
+  (at level 200, x pattern, p at level 100, q at level 200).
 
-Definition sid_import_id : byte := Byte.repr (Z.of_nat 10%nat).
-Definition sid_export_id : byte := Byte.repr (Z.of_nat 11%nat).
-Definition sid_value_id : byte := Byte.repr (Z.of_nat 12%nat).
+(** u32 LEB128: reject overflow in the fifth byte, including overlong encodings.
+    Non-minimal but in-range encodings remain legal.
+    Rust: wasmparser/src/binary_reader.rs *)
+Fixpoint parse_u32leb_aux (fuel : nat) (shift acc : N) : parser N :=
+  fun bs =>
+    match fuel, bs with
+    | S fuel', b :: rest =>
+        let v := Z.to_N (Byte.unsigned b) in
+        if (N.eqb shift 28 && N.leb 16 v)%bool then None else
+        let acc' := acc + N.shiftl (v mod 128) shift in
+        if v <? 128 then Some (acc', rest)
+        else parse_u32leb_aux fuel' (shift + 7) acc' rest
+    | _, _ => None
+    end.
+Definition parse_u32leb : parser N := parse_u32leb_aux 5 0 0.
+Definition parse_byte : parser N :=
+  fun bs => match bs with
+  | b :: rest => Some (Z.to_N (Byte.unsigned b), rest)
+  | [] => None end.
+Definition expect (n : N) : parser unit :=
+  letp b := parse_byte in fun rest =>
+    if N.eqb b n then Some (tt, rest) else None.
+Definition split_bytes (n : N) (bs : list byte) :=
+  if Nat.leb (N.to_nat n) (List.length bs)
+  then Some (List.firstn (N.to_nat n) bs, List.skipn (N.to_nat n) bs)
+  else None.
 
-Definition section_id_name (sid : byte) : string :=
-  if byte_eqb sid (#00) then "custom"
-  else if byte_eqb sid (#01) then "core_module"
-  else if byte_eqb sid (#02) then "core_instance"
-  else if byte_eqb sid (#03) then "core_type"
-  else if byte_eqb sid (#04) then "component"
-  else if byte_eqb sid (#05) then "instance"
-  else if byte_eqb sid (#06) then "alias"
-  else if byte_eqb sid (#07) then "type"
-  else if byte_eqb sid (#08) then "canon"
-  else if byte_eqb sid (#09) then "start"
-  else if byte_eqb sid sid_import_id then "import"
-   else if byte_eqb sid sid_export_id then "export"
-   else if byte_eqb sid sid_value_id then "value"
-  else "unknown".
-
-Definition byte_to_string (b : byte) : string :=
-  section_id_name b.
-
-Fixpoint parse_u32leb_aux (n : nat) (shift : N) (acc : N) (bytes : list byte) : option (N * list byte) :=
+(** Vectors are bounded by remaining bytes before recursion. Every element
+    parser used here consumes at least one byte, so huge truncated counts fail
+    without allocating a count-sized list. *)
+Fixpoint parse_items {A} (p : parser A) (n : nat) : parser (list A) :=
   match n with
-  | O => None
-  | S n' =>
-      match bytes with
-      | [] => None
-      | b :: rest =>
-           let v : N := Z.to_N (Byte.unsigned b) in
-          let payload : N := N.modulo v 128%N in
-           let acc' : N := acc + N.shiftl payload shift in
-          if N.ltb v 128 then Some (acc', rest)
-          else parse_u32leb_aux n' (shift + 7%N) acc' rest
-      end
+  | O => pure []
+  | S n' => letp x := p in letp xs := parse_items p n' in pure (x :: xs)
+  end.
+Definition parse_vector {A} (p : parser A) : parser (list A) :=
+  letp count := parse_u32leb in fun bs =>
+    if Nat.leb (N.to_nat count) (List.length bs)
+    then parse_items p (N.to_nat count) bs else None.
+
+(** Names use WasmCert's UTF-8 validity predicate.
+    Rust: wasmparser/src/binary_reader.rs#read_string *)
+Definition parse_string : parser string :=
+  letp len := parse_u32leb in
+  letp bytes := split_bytes len in
+  fun rest =>
+    let chars := List.map byte_of_compcert_byte bytes in
+    if utf8_valid chars then Some (String.string_of_list_byte chars, rest) else None.
+
+(** Discriminated external names accept both historical discriminants, as does
+    the pinned upstream reader. *)
+Definition parse_extern_name : parser string :=
+  letp tag := parse_byte in
+  if (N.eqb tag 0 || N.eqb tag 1)%bool then parse_string else fun _ => None.
+
+Definition parse_core_sort : parser sort :=
+  letp b := parse_byte in
+  match b with
+  | 0 => pure SortCoreFunc | 1 => pure SortCoreTable
+  | 2 => pure SortCoreMemory | 3 => pure SortCoreGlobal
+  | _ => fun _ => None end.
+Definition parse_component_sort : parser sort :=
+  letp b := parse_byte in
+  match b with
+  | 0 => letp _ := expect 17 in pure SortCoreModule
+  | 1 => pure SortFunc | 2 => pure SortValue | 3 => pure SortType
+  | 4 => pure SortComponent | 5 => pure SortInstance
+  | _ => fun _ => None end.
+Definition parse_core_arg : parser (string * N) :=
+  letp name := parse_string in letp _ := expect 18 in
+  letp idx := parse_u32leb in pure (name, idx).
+Definition parse_core_export : parser (string * sort * N) :=
+  letp name := parse_string in letp kind := parse_core_sort in
+  letp idx := parse_u32leb in pure (name, kind, idx).
+Definition parse_component_arg : parser (string * sort * N) :=
+  letp name := parse_string in letp kind := parse_component_sort in
+  letp idx := parse_u32leb in pure (name, kind, idx).
+Definition parse_instance_export : parser (string * sort * N) :=
+  letp name := parse_extern_name in letp kind := parse_component_sort in
+  letp idx := parse_u32leb in pure (name, kind, idx).
+Definition parse_core_instance : parser core_instance :=
+  letp tag := parse_byte in
+  match tag with
+  | 0 => letp idx := parse_u32leb in
+         letp args := parse_vector parse_core_arg in pure (CoreInstantiate idx args)
+  | 1 => letp es := parse_vector parse_core_export in pure (CoreFromExports es)
+  | _ => fun _ => None end.
+Definition parse_instance : parser instance :=
+  letp tag := parse_byte in
+  match tag with
+  | 0 => letp idx := parse_u32leb in
+         letp args := parse_vector parse_component_arg in pure (ComponentInstantiate idx args)
+  | 1 => letp es := parse_vector parse_instance_export in pure (ComponentFromExports es)
+  | _ => fun _ => None end.
+
+(** Alias sort interpretation depends on its target (core, component, outer).
+    Rust: wasmparser/src/readers/component/aliases.rs *)
+Definition parse_alias : parser alias :=
+  letp b := parse_byte in
+  letp second := (if N.eqb b 0 then parse_byte else pure 256) in
+  letp target := parse_byte in
+  let kind :=
+    match b, second, target with
+    | 0, 0, 1 => Some SortCoreFunc | 0, 1, 1 => Some SortCoreTable
+    | 0, 2, 1 => Some SortCoreMemory | 0, 3, 1 => Some SortCoreGlobal
+    | 0, 17, 0 => Some SortCoreModule
+    | 1, _, 0 => Some SortFunc | 2, _, 0 => Some SortValue
+    | 3, _, 0 => Some SortType | 4, _, 0 => Some SortComponent
+    | 5, _, 0 => Some SortInstance
+    | 0, 16, 2 => Some SortCoreType | 0, 17, 2 => Some SortCoreModule
+    | 3, _, 2 => Some SortType | 4, _, 2 => Some SortComponent
+    | _, _, _ => None end in
+  match kind with
+  | None => fun _ => None
+  | Some k =>
+      letp idx := parse_u32leb in
+      match target with
+      | 0 => letp name := parse_string in pure (AliasExport k idx name)
+      | 1 => letp name := parse_string in pure (AliasCoreExport k idx name)
+      | 2 => letp item := parse_u32leb in pure (AliasOuter k idx item)
+      | _ => fun _ => None end
   end.
 
-Definition parse_u32leb (bs : list byte) : option (N * list byte) :=
-  parse_u32leb_aux 5%nat 0%N 0%N bs.
+(** Initial type subset: synchronous functions over primitive scalar types.
+    Indexed/aggregate/resource/async types fail explicitly.
+    Rust: wasmparser/src/readers/component/types.rs *)
+Definition parse_valtype : parser component_valtype :=
+  letp tag := parse_byte in
+  match tag with
+  | 127 => pure CVBool | 126 => pure CVS8 | 125 => pure CVU8
+  | 124 => pure CVS16 | 123 => pure CVU16 | 122 => pure CVS32
+  | 121 => pure CVU32 | 120 => pure CVS64 | 119 => pure CVU64
+  | 118 => pure CVF32 | 117 => pure CVF64 | 116 => pure CVChar
+  | 115 => pure CVString | _ => fun _ => None end.
+Definition parse_param : parser (string * component_valtype) :=
+  letp name := parse_string in letp t := parse_valtype in pure (name, t).
+Definition parse_results : parser (list (string * component_valtype)) :=
+  letp tag := parse_byte in
+  match tag with
+  | 0 => letp t := parse_valtype in pure [("", t)]
+  | 1 => letp _ := expect 0 in pure []
+  | _ => fun _ => None end.
+Definition parse_component_type : parser component_type :=
+  letp _ := expect 64 in
+  letp params := parse_vector parse_param in letp results := parse_results in
+  pure (CTFunc {| cf_params := params; cf_results := results |}).
+Definition parse_typeref : parser component_typeref :=
+  letp kind := parse_component_sort in
+  match kind with
+  | SortCoreModule | SortFunc | SortInstance | SortComponent =>
+      letp idx := parse_u32leb in pure (CTR kind idx)
+  | _ => fun _ => None end.
+Definition parse_import : parser import :=
+  letp name := parse_extern_name in letp t := parse_typeref in pure (name, t).
+Definition parse_export : parser export :=
+  letp name := parse_extern_name in letp kind := parse_component_sort in
+  letp idx := parse_u32leb in letp tag := parse_byte in
+  match tag with
+  | 0 => pure (name, kind, idx, None)
+  | 1 => letp t := parse_typeref in pure (name, kind, idx, Some t)
+  | _ => fun _ => None end.
+Definition parse_canonopt : parser canonopt :=
+  letp tag := parse_byte in
+  match tag with
+  | 0 => pure (CanonOptStringEncoding StringEncodingUtf8)
+  | 1 => pure (CanonOptStringEncoding StringEncodingUtf16)
+  | 2 => pure (CanonOptStringEncoding StringEncodingCompactUtf16)
+  | 3 => letp idx := parse_u32leb in pure (CanonOptMemory idx)
+  | 4 => letp idx := parse_u32leb in pure (CanonOptRealloc idx)
+  | 5 => letp idx := parse_u32leb in pure (CanonOptPostReturn idx)
+  | _ => fun _ => None end.
+Definition parse_canon : parser canon :=
+  letp tag := parse_byte in
+  match tag with
+  | 0 => letp _ := expect 0 in letp idx := parse_u32leb in
+         letp opts := parse_vector parse_canonopt in
+         letp t := parse_u32leb in pure (CanonLift idx opts t)
+  | 1 => letp _ := expect 0 in letp idx := parse_u32leb in
+         letp opts := parse_vector parse_canonopt in pure (CanonLower idx opts)
+  | 2 => letp idx := parse_u32leb in pure (CanonResourceNew idx)
+  | 3 => letp idx := parse_u32leb in pure (CanonResourceDrop idx)
+  | 4 => letp idx := parse_u32leb in pure (CanonResourceRep idx)
+  | _ => fun _ => None end.
+Definition parse_start : parser start :=
+  letp f := parse_u32leb in letp args := parse_vector parse_u32leb in
+  letp results := parse_u32leb in
+  pure {| start_func := f; start_args := args; start_results := results |}.
 
-Definition split_bytes (n : N) (bs : list byte) : option (list byte * list byte) :=
-  let k := N.to_nat n in
-  if Nat.leb k (List.length bs) then
-    Some (List.firstn k bs, List.skipn k bs)
-  else
-    None.
-
+(** A section must be consumed completely. *)
+Definition finish {A} (p : parser A) (bs : list byte) : component_result A :=
+  match p bs with
+  | Some (x, []) => inl x
+  | _ => inr "malformed or unsupported component declaration"
+  end.
 Definition parse_preamble (bs : list byte) : component_result (list byte) :=
-  match bs with
-  | b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: tail =>
-      if byte_eqb b0 (Byte.repr 0) && byte_eqb b1 (Byte.repr 97) && byte_eqb b2 (Byte.repr 115) &&
-         byte_eqb b3 (Byte.repr 109) && byte_eqb b4 (Byte.repr 13) &&
-         byte_eqb b5 (Byte.repr 0) && byte_eqb b6 (Byte.repr 1) && byte_eqb b7 (Byte.repr 0) then
-        component_ok tail
-      else
-        component_err "invalid preamble: expected 00 61 73 6d 0d 00 01 00"
-  | _ =>
-       component_err "invalid preamble: expected 00 61 73 6d 0d 00 01 00"
-   end.
+  match parse_items parse_byte 8 bs with
+  | Some ([0;97;115;109;13;0;1;0], rest) => inl rest
+  | _ => inr "invalid preamble: expected 00 61 73 6d 0d 00 01 00" end.
 
-Record parse_state : Type := mk_parse_state
-  {
-    ps_core_modules : list module;
-    ps_core_instances : list core_instance;
-    ps_core_types : list core_type;
-    ps_components : list component;
-    ps_instances : list instance;
-    ps_aliases : list alias;
-    ps_types : list component_type;
-    ps_canons : list canon;
-    ps_start : option start;
-    ps_imports : list import;
-    ps_exports : list export
-  }.
-
-Definition empty_parse_state : parse_state :=
-  mk_parse_state nil nil nil nil nil nil nil nil None nil nil.
-
-(** Helper: read a u32 LEB128 count from the start of a payload.
-    Returns the count and the remaining bytes. *)
-Definition parse_payload_count (payload : list byte) : option (N * list byte) :=
-  parse_u32leb payload.
-
-(** Helper: create [n] copies of a value. *)
-Fixpoint replicate {A : Type} (n : nat) (x : A) : list A :=
-  match n with
-  | O => nil
-  | S n' => x :: replicate n' x
-  end.
-
-(** An empty component used as a placeholder for nested components. *)
-Definition empty_component : component :=
-  Build_component nil nil nil nil nil nil nil nil None nil nil.
-
-Definition parse_core_module_payload (payload : list byte) : component_result (list module) :=
-  match run (List.map byte_of_compcert_byte payload) (fun n => parse_module) with
-  | Some ms => component_ok (ms :: nil)
-  | None => component_err "malformed payload in section 1 (core_module)"
-  end.
-
-(** Parse section 02 (core_instance).
-
-    Binary format:
-      count : u32 (LEB128)
-      For each instance, either:
-        0x00 + module_index:u32 + vec(instantiation_arg)  (Instantiate)
-        0x01 + vec(export)                                (FromExports)
-
-    Since our AST represents core instances as [moduleinst] (a runtime type
-    that cannot be meaningfully constructed at parse time), we store
-    [empty_moduleinst] placeholders for each parsed instance.
-
-    Rust: {{https://github.com/bytecodealliance/wasm-tools/blob/cdc92a8f2eb1ef8ec9dbc78fd09f80b96dee282c/crates/wasmparser/src/readers/component/instances.rs}}
-    Spec: {{https://github.com/WebAssembly/component-model/blob/9a183e56f5c6cc3217895adf54cc4f62de4fa5c9/design/mvp/Explainer.md#core-instance-definitions}}
-    *)
-Definition parse_core_instance_payload (payload : list byte) : component_result (list core_instance) :=
-  match parse_payload_count payload with
-  | Some (count, _) =>
-      component_ok (replicate (N.to_nat count) empty_moduleinst)
-  | None => component_err "malformed payload in section 2 (core_instance): invalid count"
-  end.
-
-Definition parse_core_type_payload (payload : list byte) : component_result (list core_type) :=
-  match run (List.map byte_of_compcert_byte payload) (fun n => parse_vec parse_function_type) with
-  | Some ts => component_ok ts
-  | None => component_err "malformed payload in section 3 (core_type)"
-  end.
-
-(** Parse section 05 (instance).
-
-    Component-level instances.  As with core instances the AST type is
-    [moduleinst] so we store placeholders.
-
-    Rust: {{https://github.com/bytecodealliance/wasm-tools/blob/cdc92a8f2eb1ef8ec9dbc78fd09f80b96dee282c/crates/wasmparser/src/readers/component/instances.rs}}
-    Spec: {{https://github.com/WebAssembly/component-model/blob/9a183e56f5c6cc3217895adf54cc4f62de4fa5c9/design/mvp/Explainer.md#instance-definitions}}
-    *)
-Definition parse_instance_payload (payload : list byte) : component_result (list instance) :=
-  match parse_payload_count payload with
-  | Some (count, _) =>
-      component_ok (replicate (N.to_nat count) empty_moduleinst)
-  | None => component_err "malformed payload in section 5 (instance): invalid count"
-  end.
-
-(** Parse section 06 (alias).
-
-    Aliases resolve references across component boundaries.  Since our AST type
-    for aliases is just [string], we store placeholder strings.
-
-    Rust: {{https://github.com/bytecodealliance/wasm-tools/blob/cdc92a8f2eb1ef8ec9dbc78fd09f80b96dee282c/crates/wasmparser/src/readers/component/aliases.rs}}
-    Spec: {{https://github.com/WebAssembly/component-model/blob/9a183e56f5c6cc3217895adf54cc4f62de4fa5c9/design/mvp/Explainer.md#aliases}}
-    *)
-Definition parse_alias_payload (payload : list byte) : component_result (list alias) :=
-  match parse_payload_count payload with
-  | Some (count, _) =>
-      component_ok (replicate (N.to_nat count) "alias"%string)
-  | None => component_err "malformed payload in section 6 (alias): invalid count"
-  end.
-
-(** Parse section 07 (type).
-
-    Component-level type definitions.  The binary encoding is complex
-    (recursive types, resource types, etc.) so we skip the payload contents
-    and store placeholder types.
-
-    Rust: {{https://github.com/bytecodealliance/wasm-tools/blob/cdc92a8f2eb1ef8ec9dbc78fd09f80b96dee282c/crates/wasmparser/src/readers/component/types.rs}}
-    Spec: {{https://github.com/WebAssembly/component-model/blob/9a183e56f5c6cc3217895adf54cc4f62de4fa5c9/design/mvp/Explainer.md#type-definitions}}
-    *)
-Definition parse_type_payload (payload : list byte) : component_result (list component_type) :=
-  match parse_payload_count payload with
-  | Some (count, _) =>
-      component_ok (replicate (N.to_nat count)
-        (CTFunc {| cf_params := nil; cf_results := nil |}))
-  | None => component_err "malformed payload in section 7 (type): invalid count"
-  end.
-
-(** Parse section 08 (canon).
-
-    Canonical ABI entries (lift/lower/resource.new/resource.drop/resource.rep).
-    We store placeholder canon entries.
-
-    Rust: {{https://github.com/bytecodealliance/wasm-tools/blob/cdc92a8f2eb1ef8ec9dbc78fd09f80b96dee282c/crates/wasmparser/src/readers/component/canonicals.rs}}
-    Spec: {{https://github.com/WebAssembly/component-model/blob/9a183e56f5c6cc3217895adf54cc4f62de4fa5c9/design/mvp/Explainer.md#canonical-abi}}
-    *)
-Definition parse_canon_payload (payload : list byte) : component_result (list canon) :=
-  match parse_payload_count payload with
-  | Some (count, _) =>
-      component_ok (replicate (N.to_nat count)
-        (CanonLift 0%N nil 0%N))
-  | None => component_err "malformed payload in section 8 (canon): invalid count"
-  end.
-
-(** Parse section 0a (component import).
-
-    Component-level imports have a different encoding than core module imports
-    (they use an externname + component extern descriptor).  We store
-    placeholder [module_import] values.
-
-    Rust: {{https://github.com/bytecodealliance/wasm-tools/blob/cdc92a8f2eb1ef8ec9dbc78fd09f80b96dee282c/crates/wasmparser/src/readers/component/imports.rs}}
-    Spec: {{https://github.com/WebAssembly/component-model/blob/9a183e56f5c6cc3217895adf54cc4f62de4fa5c9/design/mvp/Explainer.md#component-imports-and-exports}}
-    *)
-Definition parse_component_import_payload (payload : list byte) : component_result (list import) :=
-  match parse_payload_count payload with
-  | Some (count, _) =>
-      component_ok (replicate (N.to_nat count)
-        {| imp_module := nil; imp_name := nil;
-           imp_desc := MID_func 0%N |})
-  | None => component_err "malformed payload in section 0a (import): invalid count"
-  end.
-
-(** Parse section 0b (component export).
-
-    Component-level exports also differ from core exports.  We store
-    placeholder [module_export] values.
-
-    Rust: {{https://github.com/bytecodealliance/wasm-tools/blob/cdc92a8f2eb1ef8ec9dbc78fd09f80b96dee282c/crates/wasmparser/src/readers/component/exports.rs}}
-    Spec: {{https://github.com/WebAssembly/component-model/blob/9a183e56f5c6cc3217895adf54cc4f62de4fa5c9/design/mvp/Explainer.md#component-imports-and-exports}}
-    *)
-Definition parse_component_export_payload (payload : list byte) : component_result (list export) :=
-  match parse_payload_count payload with
-  | Some (count, _) =>
-      component_ok (replicate (N.to_nat count)
-        {| modexp_name := nil; modexp_desc := MED_func 0%N |})
-  | None => component_err "malformed payload in section 0b (export): invalid count"
-  end.
-
-Definition parse_start_payload (payload : list byte) : component_result start :=
-  match run (List.map byte_of_compcert_byte payload) (fun n => parse_module_start) with
-  | Some s => component_ok s
-  | None => component_err "malformed payload in section 9 (start)"
-  end.
-
-(** Helper: update a single field of [parse_state] using a functional record update. *)
-Definition update_core_modules (ms : list module) (st : parse_state) : parse_state :=
-  mk_parse_state
-    (st.(ps_core_modules) ++ ms) st.(ps_core_instances) st.(ps_core_types)
-    st.(ps_components) st.(ps_instances) st.(ps_aliases)
-    st.(ps_types) st.(ps_canons) st.(ps_start)
-    st.(ps_imports) st.(ps_exports).
-
-Definition update_core_instances (is : list core_instance) (st : parse_state) : parse_state :=
-  mk_parse_state
-    st.(ps_core_modules) (st.(ps_core_instances) ++ is) st.(ps_core_types)
-    st.(ps_components) st.(ps_instances) st.(ps_aliases)
-    st.(ps_types) st.(ps_canons) st.(ps_start)
-    st.(ps_imports) st.(ps_exports).
-
-Definition update_core_types (ts : list core_type) (st : parse_state) : parse_state :=
-  mk_parse_state
-    st.(ps_core_modules) st.(ps_core_instances) (st.(ps_core_types) ++ ts)
-    st.(ps_components) st.(ps_instances) st.(ps_aliases)
-    st.(ps_types) st.(ps_canons) st.(ps_start)
-    st.(ps_imports) st.(ps_exports).
-
-Definition update_components (cs : list component) (st : parse_state) : parse_state :=
-  mk_parse_state
-    st.(ps_core_modules) st.(ps_core_instances) st.(ps_core_types)
-    (st.(ps_components) ++ cs) st.(ps_instances) st.(ps_aliases)
-    st.(ps_types) st.(ps_canons) st.(ps_start)
-    st.(ps_imports) st.(ps_exports).
-
-Definition update_instances (is : list instance) (st : parse_state) : parse_state :=
-  mk_parse_state
-    st.(ps_core_modules) st.(ps_core_instances) st.(ps_core_types)
-    st.(ps_components) (st.(ps_instances) ++ is) st.(ps_aliases)
-    st.(ps_types) st.(ps_canons) st.(ps_start)
-    st.(ps_imports) st.(ps_exports).
-
-Definition update_aliases (als : list alias) (st : parse_state) : parse_state :=
-  mk_parse_state
-    st.(ps_core_modules) st.(ps_core_instances) st.(ps_core_types)
-    st.(ps_components) st.(ps_instances) (st.(ps_aliases) ++ als)
-    st.(ps_types) st.(ps_canons) st.(ps_start)
-    st.(ps_imports) st.(ps_exports).
-
-Definition update_types (ts : list component_type) (st : parse_state) : parse_state :=
-  mk_parse_state
-    st.(ps_core_modules) st.(ps_core_instances) st.(ps_core_types)
-    st.(ps_components) st.(ps_instances) st.(ps_aliases)
-    (st.(ps_types) ++ ts) st.(ps_canons) st.(ps_start)
-    st.(ps_imports) st.(ps_exports).
-
-Definition update_canons (cs : list canon) (st : parse_state) : parse_state :=
-  mk_parse_state
-    st.(ps_core_modules) st.(ps_core_instances) st.(ps_core_types)
-    st.(ps_components) st.(ps_instances) st.(ps_aliases)
-    st.(ps_types) (st.(ps_canons) ++ cs) st.(ps_start)
-    st.(ps_imports) st.(ps_exports).
-
-Definition update_start (s : start) (st : parse_state) : component_result parse_state :=
-  match st.(ps_start) with
-  | None =>
-      component_ok (mk_parse_state
-        st.(ps_core_modules) st.(ps_core_instances) st.(ps_core_types)
-        st.(ps_components) st.(ps_instances) st.(ps_aliases)
-        st.(ps_types) st.(ps_canons) (Some s)
-        st.(ps_imports) st.(ps_exports))
-  | Some _ => component_err "duplicate section 09 (start)"
-  end.
-
-Definition update_imports (imps : list import) (st : parse_state) : parse_state :=
-  mk_parse_state
-    st.(ps_core_modules) st.(ps_core_instances) st.(ps_core_types)
-    st.(ps_components) st.(ps_instances) st.(ps_aliases)
-    st.(ps_types) st.(ps_canons) st.(ps_start)
-    (st.(ps_imports) ++ imps) st.(ps_exports).
-
-Definition update_exports (exps : list export) (st : parse_state) : parse_state :=
-  mk_parse_state
-    st.(ps_core_modules) st.(ps_core_instances) st.(ps_core_types)
-    st.(ps_components) st.(ps_instances) st.(ps_aliases)
-    st.(ps_types) st.(ps_canons) st.(ps_start)
-    st.(ps_imports) (st.(ps_exports) ++ exps).
-
-(** Dispatch a section payload to the appropriate parser and update state.
-
-    Section 04 (nested component) is handled by the caller
-    [parse_sections_aux] which has the recursive fuel needed for re-entry.
-    *)
-Definition parse_section (sid : byte) (payload : list byte) (st : parse_state) : component_result parse_state :=
-  (* Section 00 -- custom: skip silently *)
-  if byte_eqb sid (#00) then
-    component_ok st
-
-  (* Section 01 -- core module *)
-  else if byte_eqb sid (#01) then
-    match parse_core_module_payload payload with
-    | inl ms => component_ok (update_core_modules ms st)
-    | inr e => inr e
-    end
-
-  (* Section 02 -- core instance *)
-  else if byte_eqb sid (#02) then
-    match parse_core_instance_payload payload with
-    | inl is => component_ok (update_core_instances is st)
-    | inr e => inr e
-    end
-
-  (* Section 03 -- core type *)
-  else if byte_eqb sid (#03) then
-    match parse_core_type_payload payload with
-    | inl ts => component_ok (update_core_types ts st)
-    | inr e => inr e
-    end
-
-  (* Section 04 -- nested component: handled in parse_sections_aux *)
-  else if byte_eqb sid (#04) then
-    component_err "section 04 (component) must be handled by parse_sections_aux"
-
-  (* Section 05 -- instance *)
-  else if byte_eqb sid (#05) then
-    match parse_instance_payload payload with
-    | inl is => component_ok (update_instances is st)
-    | inr e => inr e
-    end
-
-  (* Section 06 -- alias *)
-  else if byte_eqb sid (#06) then
-    match parse_alias_payload payload with
-    | inl als => component_ok (update_aliases als st)
-    | inr e => inr e
-    end
-
-  (* Section 07 -- type *)
-  else if byte_eqb sid (#07) then
-    match parse_type_payload payload with
-    | inl ts => component_ok (update_types ts st)
-    | inr e => inr e
-    end
-
-  (* Section 08 -- canon *)
-  else if byte_eqb sid (#08) then
-    match parse_canon_payload payload with
-    | inl cs => component_ok (update_canons cs st)
-    | inr e => inr e
-    end
-
-  (* Section 09 -- start *)
-  else if byte_eqb sid (#09) then
-    match parse_start_payload payload with
-    | inl s => update_start s st
-    | inr e => inr e
-    end
-
-  (* Section 0a -- component import *)
-  else if byte_eqb sid sid_import_id then
-    match parse_component_import_payload payload with
-    | inl imps => component_ok (update_imports imps st)
-    | inr e => inr e
-    end
-
-  (* Section 0b -- component export *)
-  else if byte_eqb sid sid_export_id then
-    match parse_component_export_payload payload with
-    | inl exps => component_ok (update_exports exps st)
-    | inr e => inr e
-    end
-
-  (* Section 0c -- value: unsupported *)
-  else if byte_eqb sid sid_value_id then
-    component_err
-      ("unsupported section 0c (" ++ section_id_name sid ++ ") in strict mode")
-
-  else
-    component_err
-      ("unsupported/unknown section " ++ byte_to_string sid ++ " in strict mode").
-
-
-(** Iterate over sections in the binary stream, dispatching each to
-    [parse_section].  Section 04 (nested component) is handled inline here
-    because it requires recursive re-entry into the section loop. *)
-Fixpoint parse_sections_aux (fuel : nat) (bs : list byte) (st : parse_state) (idx : nat) : component_result parse_state :=
-  match fuel with
-   | O =>
-       match bs with
-       | [] => component_ok st
-       | _ => component_err "section processing exceeded remaining bytes"
-       end
-   | S fuel' =>
-      match bs with
-      | [] => component_ok st
-      | sid :: bs' =>
-          match parse_u32leb bs' with
-          | None =>
-              component_err
-                ("section " ++ string_of_nat idx ++ " (" ++ section_id_name sid ++
-                 "): malformed u32 LEB128 length")
-          | Some (payload_len, after_len) =>
-              match split_bytes payload_len after_len with
-              | None =>
-                  component_err
-                    ("section " ++ string_of_nat idx ++ " (" ++ section_id_name sid ++
-                     ") has length " ++ string_of_nat (N.to_nat payload_len) ++
-                     " exceeding remaining bytes")
-              | Some (payload, remainder) =>
-                  (* Section 04 -- nested component: parse recursively *)
-                  if byte_eqb sid (#04) then
-                    match parse_preamble payload with
-                    | inl inner_rest =>
-                        match parse_sections_aux fuel' inner_rest empty_parse_state 0 with
-                        | inl inner_st =>
-                            let c := Build_component
-                              inner_st.(ps_core_modules)
-                              inner_st.(ps_core_instances)
-                              inner_st.(ps_core_types)
-                              inner_st.(ps_components)
-                              inner_st.(ps_instances)
-                              inner_st.(ps_aliases)
-                              inner_st.(ps_types)
-                              inner_st.(ps_canons)
-                              inner_st.(ps_start)
-                              inner_st.(ps_imports)
-                              inner_st.(ps_exports) in
-                            let st' := update_components (c :: nil) st in
-                            parse_sections_aux fuel' remainder st' (S idx)
-                        | inr e => inr ("in nested component: " ++ e)%string
-                        end
-                    | inr e => inr ("in nested component: " ++ e)%string
-                    end
-                  else
-                    match parse_section sid payload st with
-                    | inl st' => parse_sections_aux fuel' remainder st' (S idx)
-                    | inr e => inr e
-                    end
-              end
+(** Recursive section traversal preserves interleaving, which determines all
+    component index spaces. Nested components share the byte-derived fuel.
+    Core type definitions are deliberately unsupported until their module-type
+    syntax can be represented faithfully. *)
+Fixpoint parse_sections_aux (fuel : nat) (bs : list byte)
+  (seen_start : bool) : component_result (list component_decl) :=
+  match bs, fuel with
+  | [], _ => inl []
+  | _, O => inr "component parser fuel exhausted"
+  | sid :: tail, S fuel' =>
+      match parse_u32leb tail with
+      | None => inr "malformed u32 LEB128 section length"
+      | Some (len, after_len) =>
+        match split_bytes len after_len with
+        | None => inr "section length exceeds remaining bytes"
+        | Some (payload, rest) =>
+          let tag := Z.to_N (Byte.unsigned sid) in
+          let parsed :=
+            match tag with
+            | 0 => match finish parse_string payload with
+                   | inl _ => inl []
+                   | inr _ =>
+                     (* Custom data follows the name, so only the name must parse. *)
+                     match parse_string payload with
+                     | Some _ => inl [] | None => inr "malformed custom section" end
+                   end
+            | 1 => match run (List.map byte_of_compcert_byte payload) (fun _ => parse_module) with
+                   | Some m => inl [DeclCoreModule m]
+                   | None => inr "malformed core module" end
+            | 2 => finish (letp xs := parse_vector parse_core_instance in
+                           pure (List.map DeclCoreInstance xs)) payload
+            | 4 => match parse_preamble payload with
+                   | inr e => inr e
+                   | inl inner => match parse_sections_aux fuel' inner false with
+                     | inl ds => inl [DeclComponent (Build_component ds)]
+                     | inr e => inr e end end
+            | 5 => finish (letp xs := parse_vector parse_instance in pure (List.map DeclInstance xs)) payload
+            | 6 => finish (letp xs := parse_vector parse_alias in pure (List.map DeclAlias xs)) payload
+            | 7 => finish (letp xs := parse_vector parse_component_type in pure (List.map DeclType xs)) payload
+            | 8 => finish (letp xs := parse_vector parse_canon in pure (List.map DeclCanon xs)) payload
+            | 9 => if seen_start then inr "duplicate component start" else
+                   finish (letp s := parse_start in pure [DeclStart s]) payload
+            | 10 => finish (letp xs := parse_vector parse_import in pure (List.map DeclImport xs)) payload
+            | 11 => finish (letp xs := parse_vector parse_export in pure (List.map DeclExport xs)) payload
+            | _ => inr "unsupported component section" end in
+          match parsed with
+          | inr e => inr e
+          | inl ds => match parse_sections_aux fuel' rest (seen_start || N.eqb tag 9)%bool with
+                     | inr e => inr e | inl more => inl (ds ++ more)%list end
           end
+        end
       end
-   end.
-
-Definition parse_sections (bs : list byte) (st : parse_state) (idx : nat) : component_result parse_state :=
-  parse_sections_aux (List.length bs) bs st idx.
-
-Definition build_component (st : parse_state) : component :=
-  Build_component
-    st.(ps_core_modules)
-    st.(ps_core_instances)
-    st.(ps_core_types)
-    st.(ps_components)
-    st.(ps_instances)
-    st.(ps_aliases)
-    st.(ps_types)
-    st.(ps_canons)
-    st.(ps_start)
-    st.(ps_imports)
-    st.(ps_exports).
-
+  end.
 Definition run_parse_component (bs : list byte) : component_result component :=
   match parse_preamble bs with
-  | inl rest =>
-    match parse_sections rest empty_parse_state 0 with
-    | inl st => component_ok (build_component st)
-    | inr e => inr e
-    end
   | inr e => inr e
+  | inl rest => match parse_sections_aux (List.length rest) rest false with
+                | inl ds => inl (Build_component ds) | inr e => inr e end
   end.
-
-Definition run_parse_component_str (s : String.string) : component_result component :=
+Definition run_parse_component_str (s : string) : component_result component :=
   run_parse_component (List.map compcert_byte_of_byte (String.list_byte_of_string s)).

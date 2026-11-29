@@ -1,115 +1,149 @@
-From Stdlib Require Import String List ZArith.
-From Stdlib Require Import Strings.String.
+(** Executable parser regressions: exact ASTs, ordering, and rejection.
+    Encodings follow wasmparser@cdc92a8's component readers. *)
+From Stdlib Require Import String List NArith ZArith.
 From compcert Require Import Integers.
 From Wasm Require Import datatypes binary_format_printer pp.
 From wasmcomponents Require Import component_ast component_binary_parser.
-
 Import ListNotations.
-Import Stdlib.Strings.String.StringSyntax.
-Open Scope N_scope.
 Open Scope string_scope.
+Open Scope N_scope.
 
-Definition cbp_preamble : list byte :=
-  Byte.repr 0 :: Byte.repr 97 :: Byte.repr 115 :: Byte.repr 109 ::
-  Byte.repr 13 :: Byte.repr 0 :: Byte.repr 1 :: Byte.repr 0 :: nil.
+Definition bytes (ns : list N) : list byte :=
+  List.map (fun n => Byte.repr (Z.of_N n)) ns.
+Definition cbp_preamble := bytes [0;97;115;109;13;0;1;0].
+Definition mk_section (sid : N) (payload : list byte) : list byte :=
+  Byte.repr (Z.of_N sid) ::
+    List.map compcert_byte_of_byte (with_length (List.map byte_of_compcert_byte payload)).
 
-Definition cbp_empty_component : component :=
-  Build_component nil nil nil nil nil nil nil nil None nil nil.
-
-Definition cbp_empty_module : module :=
-  {| mod_types := nil;
-     mod_funcs := nil;
-     mod_tables := nil;
-     mod_mems := nil;
-     mod_globals := nil;
-     mod_elems := nil;
-     mod_datas := nil;
-     mod_start := None;
-     mod_imports := nil;
-     mod_exports := nil
-   |}.
-
-Definition cbp_empty_module_component : component :=
-  Build_component
-    (cbp_empty_module :: nil) nil nil nil nil nil nil nil None nil nil.
-
-Definition mk_section (sid : byte) (payload : list byte) : list byte :=
-  sid :: List.map compcert_byte_of_byte (with_length (List.map byte_of_compcert_byte payload)).
-
-Lemma parse_empty_component :
-  run_parse_component cbp_preamble = inl cbp_empty_component.
+Example parse_empty :
+  run_parse_component cbp_preamble = inl (Build_component []).
+Proof. reflexivity. Qed.
+Example reject_bad_preamble :
+  run_parse_component (bytes [0;97;115;109;13;0;1;1]) =
+    inr "invalid preamble: expected 00 61 73 6d 0d 00 01 00".
+Proof. reflexivity. Qed.
+Example leb_reject_overflow :
+  parse_u32leb (bytes [255;255;255;255;16]) = None.
+Proof. reflexivity. Qed.
+Example leb_max :
+  parse_u32leb (bytes [255;255;255;255;15]) = Some (4294967295, []).
+Proof. reflexivity. Qed.
+Example leb_nonminimal :
+  parse_u32leb (bytes [128;0]) = Some (0, []).
+Proof. reflexivity. Qed.
+Example leb_reject_six_bytes :
+  parse_u32leb (bytes [128;128;128;128;128;0]) = None.
+Proof. reflexivity. Qed.
+Example instance_module_and_args :
+  finish (parse_vector parse_core_instance)
+    (bytes [1;0;7;1;1;112;18;3]) =
+    inl [CoreInstantiate 7 [("p",3)]].
+Proof. reflexivity. Qed.
+Example instance_exports :
+  finish (parse_vector parse_core_instance) (bytes [1;1;1;1;102;0;9]) =
+    inl [CoreFromExports [("f",SortCoreFunc,9)]].
+Proof. reflexivity. Qed.
+Example component_instance_args :
+  finish (parse_vector parse_instance) (bytes [1;0;2;1;1;102;1;8]) =
+    inl [ComponentInstantiate 2 [("f",SortFunc,8)]].
+Proof. reflexivity. Qed.
+Example component_instance_exports :
+  finish (parse_vector parse_instance) (bytes [1;1;1;0;1;102;1;8]) =
+    inl [ComponentFromExports [("f",SortFunc,8)]].
+Proof. reflexivity. Qed.
+Example core_alias :
+  finish parse_alias (bytes [0;0;1;3;1;102]) =
+    inl (AliasCoreExport SortCoreFunc 3 "f").
+Proof. reflexivity. Qed.
+Example component_alias :
+  finish parse_alias (bytes [1;0;4;1;102]) =
+    inl (AliasExport SortFunc 4 "f").
+Proof. reflexivity. Qed.
+Example outer_alias :
+  finish parse_alias (bytes [0;17;2;2;7]) =
+    inl (AliasOuter SortCoreModule 2 7).
+Proof. reflexivity. Qed.
+Example lift_keeps_indices :
+  finish parse_canon (bytes [0;0;3;0;4]) = inl (CanonLift 3 [] 4).
+Proof. reflexivity. Qed.
+Example lower_keeps_options :
+  finish parse_canon (bytes [1;0;5;3;1;3;2;4;7]) =
+    inl (CanonLower 5 [CanonOptStringEncoding StringEncodingUtf16;
+      CanonOptMemory 2; CanonOptRealloc 7]).
+Proof. reflexivity. Qed.
+Example scalar_functype :
+  finish parse_component_type (bytes [64;2;1;97;121;1;98;121;0;121]) =
+    inl (CTFunc {| cf_params := [("a",CVU32);("b",CVU32)];
+                  cf_results := [("",CVU32)] |}).
+Proof. reflexivity. Qed.
+Example function_import :
+  finish parse_import (bytes [0;1;102;1;2]) = inl ("f",CTR SortFunc 2).
+Proof. reflexivity. Qed.
+Example function_export :
+  finish parse_export (bytes [0;1;102;1;7;0]) =
+    inl ("f",SortFunc,7,None).
+Proof. reflexivity. Qed.
+Example typed_export :
+  finish parse_export (bytes [0;1;102;1;7;1;1;2]) =
+    inl ("f",SortFunc,7,Some (CTR SortFunc 2)).
+Proof. reflexivity. Qed.
+Example component_start :
+  finish parse_start (bytes [3;2;5;7;1]) =
+    inl {| start_func := 3; start_args := [5;7]; start_results := 1 |}.
+Proof. reflexivity. Qed.
+Example preserve_interleaving :
+  run_parse_component (cbp_preamble ++
+    mk_section 8 (bytes [1;1;0;5;0]) ++
+    mk_section 6 (bytes [1;1;0;4;1;102]) ++
+    mk_section 8 (bytes [1;0;0;3;0;4]))%list =
+    inl (Build_component [DeclCanon (CanonLower 5 []);
+      DeclAlias (AliasExport SortFunc 4 "f"); DeclCanon (CanonLift 3 [] 4)]).
 Proof. vm_compute. reflexivity. Qed.
-
-Lemma parse_bad_preamble :
-  run_parse_component
-    (Byte.repr 0 :: Byte.repr 97 :: Byte.repr 115 :: Byte.repr 109 ::
-      Byte.repr 13 :: Byte.repr 0 :: Byte.repr 1 :: Byte.repr 1 :: nil)
-    = inr "invalid preamble: expected 00 61 73 6d 0d 00 01 00".
+Example nested_component :
+  run_parse_component (cbp_preamble ++ mk_section 4 cbp_preamble)%list =
+    inl (Build_component [DeclComponent (Build_component [])]).
 Proof. vm_compute. reflexivity. Qed.
-
-Lemma parse_malformed_section_length :
-  run_parse_component (cbp_preamble ++ (Byte.repr 1 :: Byte.repr 128 :: Byte.repr 128 :: Byte.repr 128 :: Byte.repr 128 :: Byte.repr 128 :: nil))
-    = inr "section 0 (core_module): malformed u32 LEB128 length".
-Proof. vm_compute. reflexivity. Qed.
-
-(** Custom sections (id 0) are now silently skipped. *)
-Lemma parse_custom_section_skipped :
-  run_parse_component (cbp_preamble ++ mk_section (Byte.repr 0) nil)
-    = inl cbp_empty_component.
-Proof. vm_compute. reflexivity. Qed.
-
-Definition cbp_core_type_payload : list byte := Byte.repr 0 :: nil.
-Definition cbp_core_type_section : list byte := mk_section (Byte.repr 3) cbp_core_type_payload.
-
-Lemma parse_core_type_section :
-  run_parse_component (cbp_preamble ++ cbp_core_type_section) = inl cbp_empty_component.
-Proof. vm_compute. reflexivity. Qed.
-
-Definition cbp_core_module_section : list byte := mk_section (Byte.repr 1) (List.map compcert_byte_of_byte (binary_of_module cbp_empty_module)).
-
-Definition cbp_start_payload : list byte := List.map compcert_byte_of_byte (binary_of_module_start {| modstart_func := 0 |}).
-Definition cbp_start_section : list byte := mk_section (Byte.repr 9) cbp_start_payload.
-
-Lemma parse_duplicate_start_section :
-  run_parse_component (cbp_preamble ++ cbp_start_section ++ cbp_start_section)
-    = inr "duplicate section 09 (start)".
-Proof. vm_compute. reflexivity. Qed.
-
-Definition cbp_malformed_core_module_payload : list byte := Byte.repr 128 :: nil.
-Definition cbp_malformed_core_module_section : list byte := mk_section (Byte.repr 1) cbp_malformed_core_module_payload.
-
-Lemma parse_malformed_core_module_payload :
-  run_parse_component (cbp_preamble ++ cbp_malformed_core_module_section)
-    = inr "malformed payload in section 1 (core_module)".
-Proof. vm_compute. reflexivity. Qed.
-
-(** Component import section (id 0x0a) with count=1 produces a placeholder. *)
-Definition cbp_import_payload_1 : list byte := Byte.repr 1 :: nil.
-Definition cbp_import_section_1 : list byte := mk_section (Byte.repr 10) cbp_import_payload_1.
-
-(** Component export section (id 0x0b) with count=1 produces a placeholder. *)
-Definition cbp_export_payload_1 : list byte := Byte.repr 1 :: nil.
-Definition cbp_export_section_1 : list byte := mk_section (Byte.repr 11) cbp_export_payload_1.
-
-Lemma parse_component_import_placeholder :
-  run_parse_component (cbp_preamble ++ cbp_import_section_1)
-    = inl (Build_component nil nil nil nil nil nil nil nil None
-             ({| imp_module := nil; imp_name := nil;
-                 imp_desc := MID_func 0%N |} :: nil) nil).
-Proof. vm_compute. reflexivity. Qed.
-
-Lemma parse_component_export_placeholder :
-  run_parse_component (cbp_preamble ++ cbp_export_section_1)
-    = inl (Build_component nil nil nil nil nil nil nil nil None nil
-             ({| modexp_name := nil; modexp_desc := MED_func 0%N |} :: nil)).
-Proof. vm_compute. reflexivity. Qed.
-
-Definition cbp_preamble_string : String.string := String.string_of_list_byte (List.map byte_of_compcert_byte cbp_preamble).
-
-Lemma parse_preamble_string :
-  run_parse_component_str cbp_preamble_string = inl cbp_empty_component.
-Proof. vm_compute. reflexivity. Qed.
-
-Lemma parse_core_module_section :
-  run_parse_component (cbp_preamble ++ cbp_core_module_section) = inl cbp_empty_module_component.
+Example reject_count_only :
+  finish (parse_vector parse_core_instance) (bytes [1]) =
+    inr "malformed or unsupported component declaration".
+Proof. reflexivity. Qed.
+Example reject_huge_count :
+  finish (parse_vector parse_canon) (bytes [255;255;255;255;15]) =
+    inr "malformed or unsupported component declaration".
+Proof. reflexivity. Qed.
+Example reject_trailing_bytes :
+  finish (parse_vector parse_canon) (bytes [0;0]) =
+    inr "malformed or unsupported component declaration".
+Proof. reflexivity. Qed.
+Example reject_bad_arg_kind :
+  finish parse_core_instance (bytes [0;0;1;1;102;1;0]) =
+    inr "malformed or unsupported component declaration".
+Proof. reflexivity. Qed.
+Example reject_bad_utf8 :
+  parse_string (bytes [2;192;128]) = None.
+Proof. reflexivity. Qed.
+Example reject_unknown_canon :
+  finish parse_canon (bytes [255]) =
+    inr "malformed or unsupported component declaration".
+Proof. reflexivity. Qed.
+Example reject_unknown_option :
+  finish parse_canon (bytes [1;0;0;1;255]) =
+    inr "malformed or unsupported component declaration".
+Proof. reflexivity. Qed.
+Example reject_aggregate_type :
+  finish parse_component_type (bytes [114;0]) =
+    inr "malformed or unsupported component declaration".
+Proof. reflexivity. Qed.
+Example reject_truncated_import :
+  finish (parse_vector parse_import) (bytes [1]) =
+    inr "malformed or unsupported component declaration".
+Proof. reflexivity. Qed.
+Example reject_truncated_export :
+  finish (parse_vector parse_export) (bytes [1]) =
+    inr "malformed or unsupported component declaration".
+Proof. reflexivity. Qed.
+Example reject_duplicate_start :
+  run_parse_component (cbp_preamble ++
+    mk_section 9 (bytes [0;0;0]) ++ mk_section 9 (bytes [0;0;0]))%list =
+    inr "duplicate component start".
 Proof. vm_compute. reflexivity. Qed.
