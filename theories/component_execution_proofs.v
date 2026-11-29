@@ -4,9 +4,49 @@
     Spec: component-model/design/mvp/CanonicalABI.md *)
 From Stdlib Require Import String List NArith ZArith Lia Relations.Relation_Operators.
 From Wasm Require Import datatypes numerics operations opsem.
+From Wasm Require Import interpreter_ctx.
 From wasmcomponents Require Import component_ast component_execution.
 Import ListNotations.
 Open Scope N_scope.
+
+(** One executable step with proof certificates projected away. *)
+Definition scalar_interpreter_tick hs cfg depth :
+  option (unit * cfg_tuple_ctx * N) + list value :=
+  match run_one_step_ctx no_host_call_correct hs cfg depth with
+  | RSC_normal hs' cfg' depth' _ _ =>
+      match run_step_cfg_ctx_reform cfg' with
+      | Some cfg'' => inl (Some (hs', cfg'', depth'))
+      | None => inl None
+      end
+  | RSC_value _ _ vs _ => inr vs
+  | _ => inl None
+  end.
+
+(** Expose the interpreter's executable configuration reform independently of
+    the opaque proof that the reform succeeds. This is an equation for the
+    existing WasmCert interpreter, not a replacement execution semantics. *)
+Lemma scalar_interpreter_unfold fuel hs cfg depth :
+  run_multi_step_ctx no_host_call_correct (S fuel) hs cfg depth =
+  match scalar_interpreter_tick hs cfg depth with
+  | inl (Some (hs', cfg', depth')) =>
+      run_multi_step_ctx no_host_call_correct fuel hs' cfg' depth'
+  | inr vs => inr vs
+  | inl None => inl None
+  end.
+Proof.
+  unfold scalar_interpreter_tick.
+  cbn [run_multi_step_ctx].
+  unfold run_one_step.
+  destruct (run_one_step_ctx no_host_call_correct hs cfg depth)
+    as [hs' [[[s ccs] sc] oe] depth' Hreduce Hvalid | | | |];
+    try reflexivity.
+  match goal with
+  | |- context [run_step_reform_valid s sc oe ?H] =>
+      destruct (run_step_reform_valid s sc oe H)
+        as [cfg' [Hreform [Heq Hvalid']]]
+  end.
+  rewrite Hreform. reflexivity.
+Qed.
 
 Inductive core_steps (s : store_record) (f : frame) :
   list administrative_instruction -> list administrative_instruction -> Prop :=

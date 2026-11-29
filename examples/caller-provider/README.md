@@ -30,7 +30,10 @@ WAT to prevent an unrelated hand-written model from being proved instead.
 There are no abstract imported-provider behavior hypotheses or new admitted
 proofs. However, this is a theorem about a **restricted component executor and
 WasmCert operational semantics**, not a full component-standard refinement
-theorem or a proof of the fuel-bounded CLI's completeness. The inherited
+theorem. `caller_provider_executor_correct` and
+`caller_provider_binary_executor_correct` additionally prove that the actual
+component/binary executor returns that result at fuel 100 for all valid input
+pairs. This does not verify extraction or CLI parsing. The inherited
 WasmCert assumptions and remaining generalization work are listed in
 [VERIFICATION.md](../../VERIFICATION.md).
 

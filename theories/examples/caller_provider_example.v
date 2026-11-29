@@ -2,6 +2,7 @@
     Spec: component-model/design/mvp/{Explainer,CanonicalABI}.md *)
 From Stdlib Require Import String List NArith ZArith Lia.
 From Wasm Require Import datatypes numerics operations opsem.
+From Wasm Require Import interpreter_ctx.
 From wasmcomponents Require Import component_ast component_binary_parser component_execution component_execution_proofs.
 From wasmcomponents.examples Require Import caller_provider_binary.
 Import ListNotations.
@@ -171,6 +172,89 @@ Proof.
 Qed.
 
 Print Assumptions caller_provider_correct.
+
+(** A fixed fuel budget suffices for every pair of i32 bit patterns. Projecting
+    step certificates avoids normalizing opaque correctness proofs. Arithmetic
+    is kept symbolic; this is not enumeration of a finite test set. *)
+Lemma caller_provider_executor_core (a b : i32) :
+  run_multi_step_raw no_host_call_correct tt 100 caller_provider_store empty_frame
+    [AI_basic (BI_const_num (VAL_int32 a));
+     AI_basic (BI_const_num (VAL_int32 b)); AI_invoke 2] =
+  inr [VAL_num (VAL_int32 (Wasm_int.Int32.isub a b))].
+Proof.
+  remember (Wasm_int.Int32.isub a b) as result eqn:Hresult.
+  let initial := (eval vm_compute in
+    (proj1_sig (interp_cfg_of_wasm (caller_provider_store,
+      (empty_frame, [AI_basic (BI_const_num (VAL_int32 a));
+                    AI_basic (BI_const_num (VAL_int32 b)); AI_invoke 2]))))) in
+  change (run_multi_step_ctx no_host_call_correct 100 tt initial 0 =
+    inr [VAL_num (VAL_int32 result)]).
+  repeat (
+    rewrite scalar_interpreter_unfold;
+    match goal with
+    | |- context [scalar_interpreter_tick ?hs ?cfg ?depth] =>
+        let focus := (eval cbn in (snd cfg)) in
+        lazymatch focus with
+        | Some (AI_basic (BI_binop T_i32 (Binop_i BOI_sub))) =>
+            let step := (eval lazy -[Wasm_int.Int32.sub Wasm_int.Int32.isub] in
+              (scalar_interpreter_tick hs cfg depth)) in
+            change (scalar_interpreter_tick hs cfg depth) with step;
+            fold (Wasm_int.Int32.isub a b); rewrite <- Hresult
+        | _ =>
+            let step := (eval vm_compute in (scalar_interpreter_tick hs cfg depth)) in
+            change (scalar_interpreter_tick hs cfg depth) with step
+        end
+    end;
+    cbn -[run_multi_step_ctx]).
+  reflexivity.
+Qed.
+
+(** The actual executor returns the same result as the operational theorem,
+    including wraparound, with an explicit sufficient fuel budget. *)
+Theorem caller_provider_executor_correct a b :
+  a < 4294967296 -> b < 4294967296 ->
+  run_component_export 100 caller_provider "run" [a;b] =
+    Some [Z.to_N ((Z.of_N a - Z.of_N b) mod 4294967296)].
+Proof.
+  intros Ha Hb.
+  unfold run_component_export.
+  let f := (eval vm_compute in caller_provider_run) in
+  lazymatch f with
+  | Some ?func =>
+      change (invoke_scalar 100 caller_provider_store func [a;b] =
+        Some [Z.to_N ((Z.of_N a - Z.of_N b) mod 4294967296)])
+  end.
+  unfold invoke_scalar.
+  cbn [scalar_signature cf_params List.length Nat.eqb].
+  cbn [traverse].
+  unfold lower_u32.
+  rewrite (proj2 (N.ltb_lt _ _) Ha), (proj2 (N.ltb_lt _ _) Hb).
+  cbn [obind scalar_address v_to_e_list v_to_e List.app].
+  cbv [v_to_e_list seq.map v_to_e List.app].
+  rewrite caller_provider_executor_core.
+  cbn [scalar_signature cf_results List.length Nat.eqb traverse].
+  rewrite lift_subtraction by assumption. reflexivity.
+Qed.
+
+Print Assumptions caller_provider_executor_correct.
+
+(** The public binary executor parses and executes the reference artifact. *)
+Theorem caller_provider_binary_executor_correct a b :
+  a < 4294967296 -> b < 4294967296 ->
+  run_component_binary 100
+    (String.string_of_list_byte (List.map byte_of_compcert_byte caller_provider_bytes))
+    "run" [a;b] =
+    Some [Z.to_N ((Z.of_N a - Z.of_N b) mod 4294967296)].
+Proof.
+  intros Ha Hb.
+  assert (Hparse :
+    run_parse_component_str
+      (String.string_of_list_byte (List.map byte_of_compcert_byte caller_provider_bytes)) =
+    inl caller_provider).
+  { vm_compute. reflexivity. }
+  unfold run_component_binary. rewrite Hparse.
+  apply caller_provider_executor_correct; assumption.
+Qed.
 
 (** Explicit binary-to-interaction corollary: the parsed artifact, not just a
     separate AST, has the proved behavior. *)

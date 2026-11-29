@@ -11,6 +11,23 @@ from this work.
 
 ## Overview
 
+### Follow-up: principled canonical ABI semantics
+
+- Compare the pinned component-model specification with Wasmtime's Rust
+  implementation; distinguish validation, instantiation, and runtime execution.
+- Define lift/lower with explicit types, canonical options, instance identity,
+  runtime state, and failure behavior, starting with the synchronous scalar subset.
+- State the subset's invariants and justify any erasure of canonical instance
+  flags or boundary operations; an acyclic fixture alone is not that proof.
+- Prove type/range preservation, lift-after-lower roundtrips, and the appropriate
+  converse on canonical representations, with explicit preconditions.
+- Prove failure behavior for invalid inputs and framing/noninterference for
+  unchanged runtime state.
+- Prove that executable adapters refine those definitions, and derive a
+  compositional boundary-correctness theorem rather than only fixture results.
+- Keep the concrete executor theorem separate from these general obligations;
+  differential tests against Wasmtime are supporting evidence, not a refinement proof.
+
 This project formalizes the WebAssembly Component Model in Rocq, building on
 WasmCert-Coq for core Wasm definitions. The goal is to have a verified
 implementation that can:
