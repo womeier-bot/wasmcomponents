@@ -28,7 +28,10 @@ instantiation and execution. It does not merge or rewrite the original modules.
 `caller_provider_correct` proves the concrete fixture's interaction returns
 `(a - b) mod 2^32` for all valid `u32` inputs, through actual WasmCert core
 reductions and canonical scalar conversions. This is **not a verification of the
-whole component standard**. See [VERIFICATION.md](VERIFICATION.md) for the exact
+whole component standard**. `caller_provider_executor_correct` and
+`caller_provider_binary_executor_correct` also prove that the executable
+component/binary entry points return that result at fuel 100 for all valid input
+pairs. See [VERIFICATION.md](VERIFICATION.md) for the exact
 theorem, inherited assumptions, executable subset, and remaining proof gaps.
 
 The upstream parser test runners use the pinned `wasm-tools` submodule:

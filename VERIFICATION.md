@@ -51,6 +51,18 @@ After intentionally changing the fixture, regenerate its bytes with
 `python3 testing/generate_fixture.py --update`, then rebuild the proofs. The
 generator checks for drift without writing when called without `--update`.
 
+`caller_provider_executor_correct` additionally proves that the actual
+`run_component_export` function returns that result at fuel **100**, for every
+pair of valid `u32` arguments. `caller_provider_binary_executor_correct` proves
+the same equality for `run_component_binary` on the reference bytes encoded as
+its string input. These are universal-input equations, not sampled evaluations.
+
+The core executor lemma keeps subtraction symbolic and steps the existing
+WasmCert interpreter through the concrete closures. The reusable
+`scalar_interpreter_unfold` lemma exposes its configuration reform independently
+of opaque correctness certificates; it proves an equation for that interpreter,
+not correctness of a separate replacement evaluator.
+
 ## Assumptions and gaps
 
 No new `Axiom` or `Admitted` is introduced. `Print Assumptions
@@ -61,10 +73,11 @@ appearing in the full core reduction relation. This is not an axiom-free
 formalization. The concrete derivation never uses SIMD rules; runtime SIMD
 instructions are rejected, and extraction stubs fail rather than invent results.
 
-The theorem concerns operational reduction, **not** an equality asserting that
-the fuel-bounded extracted interpreter always returns the result at a specified
-fuel. The interpreter is tested on the same artifact; an executable
-termination/completeness bridge remains to be proved.
+The original `caller_provider_correct` theorem concerns operational reduction.
+The additional executor theorems establish termination and the returned value
+at fuel 100 for this concrete fixture. They do not establish a general
+operational-to-executable completeness theorem for arbitrary components, nor
+verify OCaml extraction, the CLI argument parser, or Wasmtime.
 
 Also still missing:
 
@@ -78,6 +91,7 @@ Also still missing:
   async and effectful stores.
 - A general proof that every accepted scalar component composition refines the
   standard (the present universal-input theorem is for the concrete fixture).
+- A general interpreter completeness/fuel theorem beyond this fixture.
 - Authentikate adapters and componentize-formal glue verification.
 
 Multi-memory remains intentionally out of scope.
