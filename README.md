@@ -54,6 +54,24 @@ Both runners fail on mismatches. These are parser checks, not execution,
 full validation, or composition proofs. The full upstream corpus is not yet a
 CI gate; `test_component_subset.py` gates an explicit initial parser profile.
 
+To run the extracted component parser on the entire pinned `wasmparser`
+benchmark corpus (requires Rust/Cargo):
+
+```sh
+git submodule update --init --recursive submodules/wasm-tools
+make src/wc-tools
+cargo run --locked --release --manifest-path testing/parser-bench/Cargo.toml
+```
+
+The runner uses upstream's `parse/tests` input selection and also runs the
+standalone `benches/*.wasm` binaries. It reports rejected components and
+unexpected process failures; either makes the command exit nonzero. Core
+modules are expected to get a component-preamble rejection.
+
+Run `testing/update-parser-results.sh` to compare against the [tracked counts](testing/parser-bench/results.md).
+A difference exits nonzero. Pass `--overwrite` to accept changed counts after a
+complete run. Matching results leave the snapshot untouched in either mode.
+
 ## Usage
 ```
 # build package
