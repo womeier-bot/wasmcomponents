@@ -4,6 +4,29 @@ Most of the code is written by LLMs and is experimental, it is not intended to b
 
 ## Component execution and verification
 
+### Feature scope
+
+`--component` **decodes syntax**. `--run-component` **executes** the synchronous
+scalar profile below. Parser acceptance does not imply validation, execution,
+or a component-model correctness theorem.
+
+| Component feature | Binary parser | Runtime and semantics in this project |
+|---|---|---|
+| Nested components, core modules, instances, imports, exports and aliases | Decoded with names, indices and declaration order | The executor links a restricted acyclic graph of function exports. General linking, type identity and subtyping lack an independent specification here. |
+| Synchronous scalar functions and canonical lift/lower | Decoded | Memory-free `u32` calls execute. [`scalar_call`](theories/scalar_call_semantics.v) relates boundary integers to WasmCert `i32` values and uses WasmCert reduction for the callee. `component_export_call_sound` covers every successful scalar export invocation. |
+| Core instructions, memories, tables and globals | Embedded modules use WasmCert's Wasm 2.0 + tail-call decoder | Core behavior uses WasmCert. The [CertiRocq example](examples/caller-provider-certirocq) exercises stateful core execution and indirect results with a fixture-specific linker. |
+| Other scalars, strings, records, variants, tuples, lists, options, results, flags and enums | Decoded | General canonical layout, allocation and indirect transfer are pending. The indirect `result<u64,error>` example covers specific calls. |
+| Resources, owned/borrowed handles and destructors | Decoded | Synchronous feature; ownership, borrowing and destruction need resource-table semantics. |
+| Core interface types, component/instance types, starts, value imports/exports | Decoded | General validation, start execution and first-class value linking are pending. |
+| Map, fixed-length list and GC canonical options | Decoded | Proposal syntax only; these need new representations and conversion rules. |
+| Async functions/options, futures, streams, error contexts, tasks, waitables and threading | Decoded | **Outside the synchronous execution scope.** No scheduler, async ABI or thread behavior is claimed. |
+| Custom sections | Name and bytes preserved | Ignored by the linker. |
+
+The semantic reference for component boundaries is the
+[Canonical ABI](https://github.com/WebAssembly/component-model/blob/9a183e56f5c6cc3217895adf54cc4f62de4fa5c9/design/mvp/CanonicalABI.md).
+The pinned [upstream feature switches](submodules/wasm-tools/crates/wasmparser/src/features.rs)
+distinguish proposal features such as async, threading, maps and GC.
+
 The first executable fixture is
 [`examples/caller-provider`](examples/caller-provider): two component instances
 wired with explicit instantiation and canonical lift/lower, without merging or
