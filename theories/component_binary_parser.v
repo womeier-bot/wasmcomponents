@@ -144,8 +144,8 @@ Definition parse_alias : parser alias :=
       | _ => fun _ => None end
   end.
 
-(** Initial type subset: synchronous functions over primitive scalar types.
-    Indexed/aggregate/resource/async types fail explicitly.
+(** Initial type subset: synchronous functions, primitive and small indexed
+    value types, and enum/result definitions used by the CertiRocq boundary.
     Rust: wasmparser/src/readers/component/types.rs *)
 Definition parse_valtype : parser component_valtype :=
   letp tag := parse_byte in
@@ -154,7 +154,10 @@ Definition parse_valtype : parser component_valtype :=
   | 124 => pure CVS16 | 123 => pure CVU16 | 122 => pure CVS32
   | 121 => pure CVU32 | 120 => pure CVS64 | 119 => pure CVU64
   | 118 => pure CVF32 | 117 => pure CVF64 | 116 => pure CVChar
-  | 115 => pure CVString | _ => fun _ => None end.
+   | 115 => pure CVString
+   (* Single-byte, nonnegative s33 type index. Multi-byte indices outside
+      this initial profile are rejected rather than mistaken for primitives. *)
+   | _ => if N.ltb tag 64 then pure (CVIndex tag) else fun _ => None end.
 Definition parse_param : parser (string * component_valtype) :=
   letp name := parse_string in letp t := parse_valtype in pure (name, t).
 Definition parse_results : parser (list (string * component_valtype)) :=
@@ -163,15 +166,36 @@ Definition parse_results : parser (list (string * component_valtype)) :=
   | 0 => letp t := parse_valtype in pure [("", t)]
   | 1 => letp _ := expect 0 in pure []
   | _ => fun _ => None end.
+Definition parse_optional_valtype : parser (option component_valtype) :=
+  letp tag := parse_byte in match tag with
+  | 0 => pure None | 1 => letp t := parse_valtype in pure (Some t)
+  | _ => fun _ => None end.
+Definition parse_defined_type (tag : N) : parser component_type :=
+  match tag with
+  | 109 => letp cases := parse_vector parse_string in pure (CTDefined (CVEnum cases))
+  | 106 => letp ok := parse_optional_valtype in letp err := parse_optional_valtype in
+           pure (CTDefined (CVResult ok err))
+  | _ => fun _ => None end.
+Definition parse_instance_type_member : parser component_typedef :=
+  letp tag := parse_byte in match tag with
+  | 1 => letp kind := parse_byte in letp t := parse_defined_type kind in
+         pure (CTDDefine t)
+  | 4 => letp name := parse_extern_name in letp _ := expect 3 in
+         letp _ := expect 0 in letp idx := parse_u32leb in pure (CTDExportEq name idx)
+  | _ => fun _ => None end.
 Definition parse_component_type : parser component_type :=
-  letp _ := expect 64 in
+  letp tag := parse_byte in match tag with
+  | 66 => letp members := parse_vector parse_instance_type_member in pure (CTInstance members)
+  | 64 =>
   letp params := parse_vector parse_param in letp results := parse_results in
-  pure (CTFunc {| cf_params := params; cf_results := results |}).
+  pure (CTFunc {| cf_params := params; cf_results := results |})
+  | _ => parse_defined_type tag end.
 Definition parse_typeref : parser component_typeref :=
   letp kind := parse_component_sort in
   match kind with
   | SortCoreModule | SortFunc | SortInstance | SortComponent =>
-      letp idx := parse_u32leb in pure (CTR kind idx)
+       letp idx := parse_u32leb in pure (CTR kind idx)
+  | SortType => letp _ := expect 0 in letp idx := parse_u32leb in pure (CTR SortType idx)
   | _ => fun _ => None end.
 Definition parse_import : parser import :=
   letp name := parse_extern_name in letp t := parse_typeref in pure (name, t).

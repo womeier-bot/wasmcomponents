@@ -34,6 +34,14 @@ component/binary entry points return that result at fuel 100 for all valid input
 pairs. See [VERIFICATION.md](VERIFICATION.md) for the exact
 theorem, inherited assumptions, executable subset, and remaining proof gaps.
 
+[`examples/caller-provider-certirocq`](examples/caller-provider-certirocq) adds
+the same caller/provider topology with a real CertiRocq provider and
+`componentize-formal`-generated glue: `Uint63.int -> Uint63.int -> Uint63.int`
+behind `u64`/core `i64` arguments and a `result<u64, error>` return. Its source
+arithmetic is proved and its composition is runtime-tested; it is not yet
+supported or proved by the restricted memory-free executor. See the example's
+README for generation and test commands.
+
 The upstream parser test runners use the pinned `wasm-tools` submodule:
 
 ```sh
