@@ -39,6 +39,7 @@ Inductive string_encoding :=
     Spec: {{https://github.com/WebAssembly/component-model/blob/9a183e56f5c6cc3217895adf54cc4f62de4fa5c9/design/mvp/Explainer.md#types}}
     *)
 Inductive component_valtype :=
+  | CVIndex : N -> component_valtype
   | CVBool
   | CVS8 | CVU8 | CVS16 | CVU16 | CVS32 | CVU32 | CVS64 | CVU64
   | CVF32 | CVF64
@@ -75,8 +76,11 @@ Record component_functype := {
     *)
 Inductive component_typedef :=
   | CTD : string -> component_type -> component_typedef
+  | CTDDefine : component_type -> component_typedef
+  | CTDExportEq : string -> N -> component_typedef
 
 with component_type :=
+  | CTDefined : component_valtype -> component_type
   | CTFunc : component_functype -> component_type
   | CTComponent : list component_typedef -> component_type
   | CTInstance : list component_typedef -> component_type

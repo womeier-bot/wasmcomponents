@@ -67,4 +67,7 @@ test-execution-reference:
 test-component-subset:
 	python3 testing/test_component_subset.py
 
-.PHONY: all rocq clean install docs run_tests run_tests_components test-runners test-execution-reference test-component-subset
+test-certirocq-execution:
+	python3 testing/test_certirocq_execution.py
+
+.PHONY: all rocq clean install docs run_tests run_tests_components test-runners test-execution-reference test-component-subset test-certirocq-execution

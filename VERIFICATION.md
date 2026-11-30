@@ -1,5 +1,35 @@
 # Concrete component interaction: scope and evidence
 
+## CertiRocq example
+
+`examples/caller-provider-certirocq` uses a real CertiRocq-compiled subtraction
+provider with `componentize-formal`-generated interface, adapter, and component
+shell, connected to a separate forwarding caller. Its Rocq source arithmetic
+theorem proves subtraction modulo `2^63`; the boundary uses `u64`/core `i64`
+and returns `result<u64, error>`, rejecting inputs at least `2^63`.
+
+`testing/test_certirocq_execution.py` rebuilds the generated provider and checks
+the complete composed binary against `certirocq_bytes.v`.
+`certirocq_binary_parses` proves that `run_parse_component` succeeds on those
+bytes. `run_stateful_sound` proves that a successful fuel-bounded **core** call
+returns a store, frame and values reachable under WasmCert reduction. Retaining
+the final store is necessary because the result pointer refers to data written
+during the call. This theorem does not assert that `run` succeeds.
+
+The same test checks
+the direct and composed functions against a Python oracle. This is runtime
+evidence, **not** a compiled-code or component-composition proof. Its memory,
+globals, table, and indirect calls remain outside the restricted executor.
+
+Separately, `certirocq_caller.v` now contains four kernel-checked execution
+equations for `call_composed`, at fuel 600: `10 - 3`, `0 - 1`, a first
+argument of `2^63` with any second argument, and `(0, 2^63)`. It instantiates the parsed core modules with a
+fixture-specific linker and native indirect-result transfer helpers.
+`invoke_lifted_sound` connects a successful invocation to WasmCert reductions
+and a read from the final store. These equations do not cover all input
+pairs or establish that interpreting the component declarations produces that
+linker and transfer code.
+
 ## Implemented
 
 - Ordered component declaration syntax, distinct from WasmCert runtime instances.
