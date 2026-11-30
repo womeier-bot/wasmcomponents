@@ -33,10 +33,10 @@ linker and transfer code.
 ## Implemented
 
 - Ordered component declaration syntax, distinct from WasmCert runtime instances.
-- Binary parsing of nested components, core modules, core/component instances,
-  instantiation arguments, exports, aliases (including outer targets), synchronous
-  primitive function signatures, import/export type indices, start declarations,
-  and synchronous canonical operations/options. Other syntax fails explicitly.
+- Binary parsing of the component declarations in the pinned wasm-tools corpus,
+  including nested type declarations, resources, async functions and canonical
+  builtins. Core interface types are represented separately from embedded core
+  modules, which still use WasmCert. Parsing is not semantic validation.
 - A restricted component executor with separate index spaces, named import/export
   resolution, shared-store core instantiation, and executable canonical `u32`
   lift/lower. Lowering allocates a separate WasmCert native trampoline.

@@ -25,6 +25,19 @@ syntax is rejected rather than replaced with placeholders. The initial executor
 handles an acyclic, memory-free synchronous `u32` subset, using WasmCert for core
 instantiation and execution. It does not merge or rewrite the original modules.
 
+The Rocq syntax and decoder follow the pinned [component binary grammar](https://github.com/WebAssembly/component-model/blob/9a183e56f5c6cc3217895adf54cc4f62de4fa5c9/design/mvp/Binary.md)
+and the upstream readers for [component types](submodules/wasm-tools/crates/wasmparser/src/readers/component/types.rs),
+[imports](submodules/wasm-tools/crates/wasmparser/src/readers/component/imports.rs),
+[canonical operations](submodules/wasm-tools/crates/wasmparser/src/readers/component/canonicals.rs),
+and [core interface types](submodules/wasm-tools/crates/wasmparser/src/readers/core/types.rs).
+When an **embedded core module** fails to decode, `wc-tools --component` reports
+its absolute byte offset and length. To get an independent feature diagnostic:
+
+```sh
+dd if=component.wasm of=embedded.wasm bs=1 skip=OFFSET count=LENGTH status=none
+wasm-tools validate --features=wasm2,tail-call embedded.wasm
+```
+
 `caller_provider_correct` proves the concrete fixture's interaction returns
 `(a - b) mod 2^32` for all valid `u32` inputs, through actual WasmCert core
 reductions and canonical scalar conversions. This is **not a verification of the

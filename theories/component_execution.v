@@ -155,7 +155,7 @@ Definition exports_core (f : frame) : option core_exports :=
     | _ => None end) f.(f_inst).(inst_exports).
 Definition instantiate_core (s : store_record) (env : runtime_env)
   (d : core_instance) : option (store_record * core_exports) :=
-  match d with
+       match d with
   | CoreInstantiate idx args =>
       match index_item SortCoreModule idx env with
       | Some (RModule m) =>
@@ -192,7 +192,8 @@ Fixpoint instantiate_decls (fuel : nat) (s : store_record)
   | S fuel',d :: rest =>
     let step : option (store_record * runtime_env * function_exports) :=
       match d with
-      | DeclCoreModule m => Some (s,add_item SortCoreModule (RModule m) env,exports)
+       | DeclCoreModule m => Some (s,add_item SortCoreModule (RModule m) env,exports)
+       | DeclCustom _ _ => Some (s,env,exports)
       | DeclCoreInstance ci =>
           let? (s',es) := instantiate_core s env ci in
           Some (s',add_item SortCoreInstance (RCoreInstance es) env,exports)
