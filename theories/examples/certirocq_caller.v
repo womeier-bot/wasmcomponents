@@ -26,16 +26,17 @@ Definition indirect_lower s provider source dest :=
   let byte_at off := BI_load T_i32 (Some (Tp_i8,SX_U)) (Build_memarg off 0) in
   let load_at t i := ctor_native (Tf [i32t] [t]) [] source [] [BI_local_get 0;i] in
   let read_tag := load_at i32t (byte_at 0) in
-  let read_error := load_at i32t (byte_at 8) in
-  let read_ok := load_at i64t (BI_load T_i64 None (Build_memarg 8 3)) in
+  let payload := LayoutABI.result_payload in
+  let read_error := load_at i32t (byte_at payload) in
+  let read_ok := load_at i64t (BI_load T_i64 None (Build_memarg payload 3)) in
   let store_byte off := BI_store T_i32 (Some Tp_i8) (Build_memarg off 0) in
   let lower := ctor_native (Tf [i64t;i64t;i32t] []) [provider;first;first+1;first+2]
     dest [i32t;i32t]
     [BI_local_get 0; BI_local_get 1; BI_call 0; BI_local_set 3;
      BI_local_get 2; BI_local_get 3; BI_call 1; BI_local_tee 4; store_byte 0;
      BI_local_get 4; BI_if (BT_valtype None)
-       [BI_local_get 2; BI_local_get 3; BI_call 2; store_byte 8]
-       [BI_local_get 2; BI_local_get 3; BI_call 3; BI_store T_i64 None (Build_memarg 8 3)]] in
+       [BI_local_get 2; BI_local_get 3; BI_call 2; store_byte payload]
+       [BI_local_get 2; BI_local_get 3; BI_call 3; BI_store T_i64 None (Build_memarg payload 3)]] in
   (append_native s [read_tag;read_error;read_ok;lower],first+3).
 
 Fixpoint nested_components ds :=

@@ -45,7 +45,7 @@ Proof.
       else None) = Some ans).
     rewrite A, N.eqb_refl, R.
     destruct V as [tag rest i T D|tag rest e a T E [[B ->]|[B ->]]];
-      cbn [decode_area]; rewrite T.
+      cbn [decode_area]; change (N.to_nat LayoutABI.result_payload) with 8%nat; rewrite T.
     + destruct (wasm_deserialise _ _) eqn:DD; inversion D; reflexivity.
     + rewrite E. unfold lift_error. now rewrite B.
     + rewrite E. unfold lift_error. now rewrite B.

@@ -32,6 +32,13 @@ for `u32`, `u64` and the subtraction interface's error enum, plus indirect
 lifting for its `result<u64,error>`. Its coverage comment lists the other
 parsed value types and explains what each would require to execute.
 
+Run `git submodule update --init submodules/component-model` and then
+`make test-canonical-abi-spec` to run the pinned upstream Python ABI suite
+and compare its `lift_flat_values` and layout functions against Rocq.
+The comparison covers successful lifts, invalid discriminants, alignment and
+bounds failures, and integer extrema. The layout of the indirect result is
+[derived from the variant rules](theories/canonical_layout.v).
+
 The first executable fixture is
 [`examples/caller-provider`](examples/caller-provider): two component instances
 wired with explicit instantiation and canonical lift/lower, without merging or

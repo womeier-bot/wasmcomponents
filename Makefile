@@ -64,6 +64,10 @@ test-runners:
 test-execution-reference:
 	python3 testing/test_execution.py
 
+.PHONY: test-canonical-abi-spec
+test-canonical-abi-spec: rocq
+	python3 testing/test_canonical_abi_spec.py
+
 test-component-subset:
 	python3 testing/test_component_subset.py
 

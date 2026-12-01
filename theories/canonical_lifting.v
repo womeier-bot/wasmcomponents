@@ -5,6 +5,8 @@
 From Stdlib Require Import List NArith ZArith.
 From compcert Require Import Integers.
 From Wasm Require Import interpreter_ctx.
+From wasmcomponents Require canonical_layout.
+Module LayoutABI := canonical_layout.
 Import ListNotations.
 
 Definition lift_u32 (v : value) : option N :=
@@ -40,10 +42,11 @@ Definition error_answer e :=
 Inductive boundary_type := BU32 | BU64 | BError | BAnswer.
 Definition lifted_type t : Type :=
   match t with BU32 | BU64 => N | BError => abi_error | BAnswer => abi_answer end.
-Definition byte_size t : N :=
-  match t with BU32 => 4 | BU64 => 8 | BError => 1 | BAnswer => 16 end.
-Definition byte_alignment t : N :=
-  match t with BAnswer => 8 | _ => byte_size t end.
+Definition boundary_layout t :=
+  match t with BU32 => LayoutABI.word32 | BU64 => LayoutABI.word64
+  | BError => LayoutABI.error_layout | BAnswer => LayoutABI.result_layout end.
+Definition byte_size t := LayoutABI.size (boundary_layout t).
+Definition byte_alignment t := LayoutABI.alignment (boundary_layout t).
 
 (** Called only after a checked read of exactly [byte_size t] bytes. *)
 Definition decode_area t : list byte -> option (lifted_type t) :=
@@ -55,8 +58,8 @@ Definition decode_area t : list byte -> option (lifted_type t) :=
   | BAnswer => fun bs => match bs with
       | tag::_ => match Byte.unsigned tag with
         | 0%Z => option_map OkU64
-            (lift_u64 (VAL_num (wasm_deserialise (skipn 8 bs) T_i64)))
-        | 1%Z => match nth_error bs 8 with
+            (lift_u64 (VAL_num (wasm_deserialise (skipn (N.to_nat LayoutABI.result_payload) bs) T_i64)))
+        | 1%Z => match nth_error bs (N.to_nat LayoutABI.result_payload) with
           | Some b => option_map error_answer (lift_error (Byte.unsigned b))
           | None => None end
         | _ => None end
@@ -78,12 +81,13 @@ Definition lift_at t (s : store_record) mem ptr : option (lifted_type t) :=
 Definition lift_result t (s : store_record) mem (vs : list value) :
     option (lifted_type t) :=
   match vs with
-  | [v] => match t return option (lifted_type t) with
+  | [v] => if LayoutABI.indirect (boundary_layout t) then
+      match lift_u32 v with Some ptr => lift_at t s mem ptr | None => None end
+    else match t return option (lifted_type t) with
     | BU32 => lift_u32 v | BU64 => lift_u64 v
     | BError => match lift_u32 v with
       | Some n => lift_error (Z.of_N n) | None => None end
-    | BAnswer => match lift_u32 v with
-      | Some ptr => lift_at BAnswer s mem ptr | None => None end
+    | BAnswer => None (* unreachable by [subtraction_layout] *)
     end
   | _ => None end.
 End Memory.
