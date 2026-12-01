@@ -2,6 +2,23 @@
 
 ## CertiRocq example
 
+`lifted_call_abi` gives each successful `invoke_lifted` call a WasmCert
+reduction and a layout witness in the **final** store. `read_answer_spec`
+proves both directions for the 8-aligned, 16-byte result area: byte 0 selects
+the case and offset 8 holds either a little-endian `u64` or an error enum.
+`read_answer_failure` characterizes rejection by absence of a witness;
+`read_answer_frame` proves that preserving the selected bytes preserves the
+outcome. These statements describe the result reader, not the native copy
+between provider and caller memories.
+
+For the separate memory-free scalar executor, `component_call_derivation`
+combines fuel-independent instantiation rules with the scalar call judgment.
+Nested instances share a store but receive fresh environments. Core modules
+use WasmCert's `instantiate` relation via `interp_instantiate_imp_instantiate`.
+The rules share lookup, import matching and trampoline construction with the
+executor; the soundness theorem does not establish component validation or
+completeness. The stateful CertiRocq linker is outside this theorem.
+
 `examples/caller-provider-certirocq` uses a real CertiRocq-compiled subtraction
 provider with `componentize-formal`-generated interface, adapter, and component
 shell, connected to a separate forwarding caller. Its Rocq source arithmetic

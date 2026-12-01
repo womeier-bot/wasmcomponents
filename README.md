@@ -12,10 +12,10 @@ or a component-model correctness theorem.
 
 | Component feature | Binary parser | Runtime and semantics in this project |
 |---|---|---|
-| Nested components, core modules, instances, imports, exports and aliases | Decoded with names, indices and declaration order | The executor links a restricted acyclic graph of function exports. General linking, type identity and subtyping lack an independent specification here. |
+| Nested components, core modules, instances, imports, exports and aliases | Decoded with names, indices and declaration order | [`instantiate_decls_sound`](theories/instantiation_semantics.v) gives every successful scalar instantiation a declaration-by-declaration derivation, using WasmCert's core `instantiate` judgment. Import compatibility checks flattened scalar signatures; general component subtyping is pending. |
 | Synchronous scalar functions and canonical lift/lower | Decoded | Memory-free `u32` calls execute. [`scalar_call`](theories/scalar_call_semantics.v) relates boundary integers to WasmCert `i32` values and uses WasmCert reduction for the callee. `component_export_call_sound` covers every successful scalar export invocation. |
 | Core instructions, memories, tables and globals | Embedded modules use WasmCert's Wasm 2.0 + tail-call decoder | Core behavior uses WasmCert. The [CertiRocq example](examples/caller-provider-certirocq) exercises stateful core execution and indirect results with a fixture-specific linker. |
-| Other scalars, strings, records, variants, tuples, lists, options, results, flags and enums | Decoded | General canonical layout, allocation and indirect transfer are pending. The indirect `result<u64,error>` example covers specific calls. |
+| Other scalars, strings, records, variants, tuples, lists, options, results, flags and enums | Decoded | [`read_answer_spec`](theories/examples/indirect_abi_semantics.v) characterizes lifting `result<u64,error>` from final memory for every store and pointer. General layout, allocation and the cross-memory transfer proof are pending. |
 | Resources, owned/borrowed handles and destructors | Decoded | Synchronous feature; ownership, borrowing and destruction need resource-table semantics. |
 | Core interface types, component/instance types, starts, value imports/exports | Decoded | General validation, start execution and first-class value linking are pending. |
 | Map, fixed-length list and GC canonical options | Decoded | Proposal syntax only; these need new representations and conversion rules. |
