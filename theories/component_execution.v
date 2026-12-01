@@ -48,6 +48,18 @@ Definition scalar_type (t : component_functype) : bool :=
   Nat.leb (List.length t.(cf_results)) 1 &&
   List.forallb (fun p => match snd p with CVU32 => true | _ => false end)
     (t.(cf_params) ++ t.(cf_results))%list.
+(** Component imports in the scalar profile require identical ordered,
+    named u32 fields. Flattening erases the names and cannot witness this. *)
+Fixpoint scalar_fields_match (xs ys : list (string * component_valtype)) : bool :=
+  match xs, ys with
+  | [], [] => true
+  | (n,CVU32)::xs', (m,CVU32)::ys' =>
+      String.eqb n m && scalar_fields_match xs' ys'
+  | _, _ => false end.
+Definition scalar_signature_matches (a b : component_functype) : bool :=
+  scalar_fields_match a.(cf_params) b.(cf_params) &&
+  scalar_fields_match a.(cf_results) b.(cf_results).
+
 Definition flatten_type (t : component_functype) : function_type :=
   Tf (List.map (fun _ => T_num T_i32) t.(cf_params))
      (List.map (fun _ => T_num T_i32) t.(cf_results)).
@@ -201,7 +213,7 @@ Fixpoint instantiate_decls (fuel : nat) (s : store_record)
           let? f := named name imports in
           match index_item SortType idx env with
           | Some (RType ft) =>
-              if function_type_eqb (flatten_type ft) (flatten_type f.(scalar_signature))
+              if scalar_signature_matches ft f.(scalar_signature)
               then Some (s,add_item SortFunc (RFunc f) env,exports) else None
           | _ => None end
       | DeclInstance (ComponentInstantiate idx args) =>

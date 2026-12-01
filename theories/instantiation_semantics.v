@@ -6,6 +6,7 @@
 From Stdlib Require Import List String NArith.
 From Wasm Require Import instantiation_spec instantiation_func interp_instantiate_sound interpreter_ctx.
 From wasmcomponents Require Import component_ast component_execution scalar_call_semantics.
+From wasmcomponents Require Import component_binary_parser.
 Import ListNotations.
 
 Definition resolve_core_export env (entry : string * sort * N) :=
@@ -44,6 +45,22 @@ Qed.
 
 (** Scalar lift binds a typed core address. Lower allocates one fresh native
     forwarding function; this executor restricts its target to imported addresses. *)
+Lemma scalar_fields_match_sound xs ys : scalar_fields_match xs ys = true -> xs = ys.
+Proof.
+  revert ys. induction xs as [|[n t] xs IH]; intros [|[m u] ys].
+  - reflexivity.
+  - discriminate.
+  - destruct t; discriminate.
+  - destruct t; try discriminate; destruct u; simpl; try discriminate.
+  rewrite Bool.andb_true_iff, String.eqb_eq. intros [-> E]. now rewrite (IH ys E).
+Qed.
+
+Lemma scalar_signature_matches_sound a b : scalar_signature_matches a b = true -> a = b.
+Proof.
+  destruct a,b. unfold scalar_signature_matches; simpl. rewrite Bool.andb_true_iff.
+  intros [P R]. apply scalar_fields_match_sound in P,R. now subst.
+Qed.
+
 Inductive binds s env (imports : function_exports) : component_decl -> store_record -> sort -> runtime_item -> Prop :=
 | b_module m : binds s env imports (DeclCoreModule m) s SortCoreModule (RModule m)
 | b_component c : binds s env imports (DeclComponent c) s SortComponent (RComponent c)
@@ -53,7 +70,7 @@ Inductive binds s env (imports : function_exports) : component_decl -> store_rec
     binds s env imports (DeclType (CTFunc ft)) s SortType (RType ft)
 | b_import n i f ft : named n imports = Some f ->
     index_item SortType i env = Some (RType ft) ->
-    function_type_eqb (flatten_type ft) (flatten_type (scalar_signature f)) = true ->
+    ft = scalar_signature f ->
     binds s env imports (DeclImport (n,CTR SortFunc i)) s SortFunc (RFunc f)
 | b_instance xs fs : resolve_component_args env xs = Some fs ->
     binds s env imports (DeclInstance (ComponentFromExports xs)) s SortInstance (RInstance fs)
@@ -109,7 +126,7 @@ Proof.
   all: apply IH in H.
   all: try solve [eapply custom; exact H | eapply export_func; eassumption |
     eapply nested; [eassumption|eassumption|eapply IH; eassumption|exact H]].
-  all: eapply bind_decl; [|exact H]; try solve [econstructor; eauto using instantiate_core_sound].
+  all: eapply bind_decl; [|exact H]; try solve [econstructor; eauto using instantiate_core_sound, scalar_signature_matches_sound].
   pose proof (b_lower s e im f s0 Heqo Heqb) as L. now rewrite Heqp in L.
 Qed.
 
@@ -121,4 +138,37 @@ Proof.
   intro H. apply component_export_call_sound in H.
   destruct H as (s & exports & f & E & F & C).
   exists s,exports,f. split; [eapply instantiate_decls_sound; exact E|auto].
+Qed.
+
+(** Observable synchronous execution. Export selection is first by name in
+    declaration order. The judgment is independent of parsing and fuel. *)
+Inductive component_returns ds name args results : Prop :=
+| returns_export s exports before f after :
+    evaluates empty_component_store [] [] [] ds s exports ->
+    exports = (before ++ (name,f)::after)%list ->
+    Forall (fun p => fst p <> name) before ->
+    scalar_call s f args results ->
+    component_returns ds name args results.
+
+Lemma named_selection {A} n xs (v : A) : named n xs = Some v ->
+  exists before after, xs = (before ++ (n,v)::after)%list /\
+    Forall (fun p => fst p <> n) before.
+Proof.
+  induction xs as [|[k w] xs IH]; simpl; [discriminate|].
+  destruct (String.eqb n k) eqn:E.
+  - apply String.eqb_eq in E. intro H. inversion H; subst. exists [],xs. split; constructor.
+  - intro H. destruct (IH H) as (b & a & -> & B).
+    exists ((k,w)::b),a. split; [reflexivity|constructor; auto].
+    simpl. apply String.eqb_neq in E. congruence.
+Qed.
+
+Theorem binary_execution_conformance fuel bytes name args results :
+  run_component_binary fuel bytes name args = Some results ->
+  exists ds, run_parse_component_str bytes = inl (Build_component ds) /\
+    component_returns ds name args results.
+Proof.
+  unfold run_component_binary. destruct (run_parse_component_str bytes) as [[ds]|msg];
+    [|discriminate]. intro H. exists ds. split; [reflexivity|].
+  apply component_call_derivation in H. destruct H as (s & es & f & I & N & C).
+  apply named_selection in N. destruct N as (b & a & E & B). econstructor; eauto.
 Qed.

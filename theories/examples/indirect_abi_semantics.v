@@ -85,3 +85,39 @@ Proof.
   intro H. apply invoke_lifted_sound in H. destruct H as (st & fr & ptr & S & R).
   exists st,fr,ptr. split; [exact S|now apply read_answer_spec].
 Qed.
+
+(** Positive rules for synchronous [lift_flat_values] at MAX_FLAT_RESULTS=1,
+    specialized to the resolved boundary types. [area_value] implements the
+    two [load_variant] branches; read from the canonical option's memory.
+    No fuel, executable lifter or test for executor success in these rules. *)
+Inductive result_representation (s : store_record) (mem : N) :
+    forall t, list value -> lifted_type t -> Prop :=
+| flat_u32 i : result_representation s mem BU32 [VAL_num (VAL_int32 i)]
+    (Z.to_N (Wasm_int.Int32.unsigned i))
+| flat_u64 i : result_representation s mem BU64 [VAL_num (VAL_int64 i)]
+    (Z.to_N (Wasm_int.Int64.unsigned i))
+| flat_enum i e :
+    ((Wasm_int.Int32.unsigned i = 0%Z /\ e = ErrorMemory) \/
+     (Wasm_int.Int32.unsigned i = 1%Z /\ e = ErrorRange)) ->
+    result_representation s mem BError [VAL_num (VAL_int32 i)] e
+| indirect_result i a :
+    lifts_answer s mem (Z.to_N (Wasm_int.Int32.unsigned i)) a ->
+    result_representation s mem BAnswer [VAL_num (VAL_int32 i)] a.
+
+Theorem lift_result_correct s mem t vs x :
+  lift_result t s mem vs = Some x <-> result_representation s mem t vs x.
+Proof.
+  split.
+  - destruct vs as [|v [|v' vs]]; try discriminate.
+    destruct t; destruct v as [n| |]; try discriminate; destruct n;
+      cbn [lift_result lift_u32 lift_u64]; try discriminate.
+    + intro E. inversion E. constructor.
+    + intro E. inversion E. constructor.
+    + rewrite Z2N.id by apply Wasm_int.Int32.unsigned_range.
+      intro E. constructor. now apply lift_error_exact.
+    + intro E. constructor. now apply read_answer_spec.
+  - intro R. destruct R; try reflexivity.
+    + cbn [lift_result lift_u32]. rewrite Z2N.id by apply Wasm_int.Int32.unsigned_range.
+      now apply lift_error_exact.
+    + now apply read_answer_spec.
+Qed.

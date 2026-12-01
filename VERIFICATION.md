@@ -2,6 +2,19 @@
 
 ## CertiRocq example
 
+`lift_result_correct` relates the executable synchronous result lifter to
+the inductive `result_representation` in both directions. Its rules correspond
+to `lift_flat_unsigned`, `lift_flat_variant` and the indirect branch of
+`lift_flat_values` (with `load_variant`) in the [pinned Canonical ABI](https://github.com/WebAssembly/component-model/blob/9a183e56f5c6cc3217895adf54cc4f62de4fa5c9/design/mvp/CanonicalABI.md).
+The indirect rule is specialized to the subtraction result layout.
+
+`binary_execution_conformance` is successful-execution soundness for the
+scalar profile: the input decodes to declarations admitting a `component_returns`
+derivation (instantiation, first matching export, boundary conversions and
+WasmCert reduction). Its import rule requires equality of component signatures.
+The theorem neither certifies the decoder against the binary grammar nor
+identifies executor failure with a spec trap.
+
 `lifted_call_abi` gives each successful `invoke_lifted` call a WasmCert
 reduction and a layout witness in the **final** store. `read_answer_spec`
 proves both directions for the 8-aligned, 16-byte result area: byte 0 selects
