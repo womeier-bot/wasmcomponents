@@ -12,6 +12,7 @@ From mathcomp Require Import ssreflect ssrfun eqtype.
 From Wasm Require Import datatypes numerics operations memory_list host
   instantiation_func interpreter_ctx.
 From wasmcomponents Require Import component_ast component_binary_parser.
+From wasmcomponents Require Export canonical_lifting.
 Import ListNotations.
 Open Scope string_scope.
 Open Scope N_scope.
@@ -42,10 +43,6 @@ Definition lower_u32 (n : N) : option value :=
   if n <? 4294967296 then
     Some (VAL_num (VAL_int32 (Wasm_int.Int32.repr (Z.of_N n))))
   else None.
-Definition lift_u32 (v : value) : option N :=
-  match v with
-  | VAL_num (VAL_int32 n) => Some (Z.to_N (Wasm_int.Int32.unsigned n))
-  | _ => None end.
 Definition scalar_type (t : component_functype) : bool :=
   Nat.leb (List.length t.(cf_params)) 16 &&
   Nat.leb (List.length t.(cf_results)) 1 &&

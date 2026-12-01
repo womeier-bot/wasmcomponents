@@ -38,34 +38,15 @@ Definition provider_ready :=
     | _ => None end
   | _ => None end.
 
-Inductive abi_answer := OkU64 (v : N) | OutOfMemory | OutOfRange.
-
 Definition read_answer (s : store_record) (mem addr : N) :=
-  let? m := lookup_N (s_mems s) mem in
-  if N.eqb (addr mod 8) 0 then
-    let? area := read_bytes m addr 16 in
-    match area with
-    | tag :: _ =>
-      match Byte.unsigned tag with
-      | 0%Z =>
-        match wasm_deserialise (List.skipn 8 area) T_i64 with
-        | VAL_int64 n => Some (OkU64 (Z.to_N (Wasm_int.Int64.unsigned n)))
-        | _ => None end
-      | 1%Z => let? e := List.nth_error area 8 in
-        match Byte.unsigned e with
-        | 0%Z => Some OutOfMemory | 1%Z => Some OutOfRange | _ => None end
-      | _ => None end
-    | [] => None end
-  else None.
+  lift_at BAnswer s mem addr.
 
 Definition invoke_lifted fuel s addr mem a b :=
   let arg n := AI_basic (BI_const_num (VAL_int64 (Wasm_int.Int64.repr (Z.of_N n)))) in
   let es := [arg a; arg b; AI_invoke addr] in
   let? (s',_,vs) := checked_run fuel tt
     (proj1_sig (interp_cfg_of_wasm (s,(empty_frame,es)))) 0 in
-  match vs with
-  | [VAL_num (VAL_int32 ptr)] => read_answer s' mem (Z.to_N (Wasm_int.Int32.unsigned ptr))
-  | _ => None end.
+  lift_result BAnswer s' mem vs.
 
 Definition call_provider fuel a b :=
   let? (s,addr,mem) := provider_ready in invoke_lifted fuel s addr mem a b.

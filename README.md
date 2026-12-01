@@ -27,6 +27,11 @@ The semantic reference for component boundaries is the
 The pinned [upstream feature switches](submodules/wasm-tools/crates/wasmparser/src/features.rs)
 distinguish proposal features such as async, threading, maps and GC.
 
+[`canonical_lifting.v`](theories/canonical_lifting.v) implements flat lifting
+for `u32`, `u64` and the subtraction interface's error enum, plus indirect
+lifting for its `result<u64,error>`. Its coverage comment lists the other
+parsed value types and explains what each would require to execute.
+
 The first executable fixture is
 [`examples/caller-provider`](examples/caller-provider): two component instances
 wired with explicit instantiation and canonical lift/lower, without merging or

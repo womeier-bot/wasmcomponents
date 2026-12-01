@@ -29,22 +29,26 @@ Lemma read_answer_spec s mem ptr ans :
   read_answer s mem ptr = Some ans <-> lifts_answer s mem ptr ans.
 Proof.
   split.
-  - unfold read_answer. destruct (lookup_N _ _) eqn:M; cbn [obind]; try discriminate.
+  - unfold read_answer, lift_at. cbn [byte_alignment byte_size].
+    destruct (lookup_N _ _) eqn:M; try discriminate.
     destruct (N.eqb _ _) eqn:A; try discriminate. apply N.eqb_eq in A.
-    destruct (read_bytes _ _ _) as [[|tag rest]|] eqn:R; cbn [obind]; try discriminate.
+    destruct (read_bytes _ _ _) as [[|tag rest]|] eqn:R; cbn [decode_area]; try discriminate.
     intro H. do 2 eexists. split; [exact M|]. split; [exact A|]. split; [exact R|].
     destruct (Byte.unsigned tag) as [|[p|p|]|p] eqn:T; try discriminate.
     + destruct (wasm_deserialise _ _) eqn:D; inversion H; subst. econstructor; eauto.
-    + destruct (nth_error _ _) as [err|] eqn:E; cbn [obind] in H; try discriminate.
-      destruct (Byte.unsigned err) as [|[p|p|]|p] eqn:B; inversion H; subst;
+    + destruct (nth_error _ _) as [err|] eqn:E; try discriminate.
+      unfold lift_error in H. destruct (Byte.unsigned err) as [|[p|p|]|p] eqn:B; inversion H; subst;
         eapply area_error; eauto.
-  - intros (memory & bytes & M & A & R & V). unfold read_answer.
-    rewrite M. cbn [obind]. rewrite A, N.eqb_refl, R. cbn [obind].
+  - intros (memory & bytes & M & A & R & V). unfold read_answer, lift_at.
+    rewrite M. change ((if N.eqb (ptr mod 8) 0 then
+      match read_bytes memory ptr 16 with Some bs => decode_area BAnswer bs | None => None end
+      else None) = Some ans).
+    rewrite A, N.eqb_refl, R.
     destruct V as [tag rest i T D|tag rest e a T E [[B ->]|[B ->]]];
-      rewrite T.
-    + destruct (wasm_deserialise _ _) eqn:DD; congruence.
-    + rewrite E; cbn [obind]; now rewrite B.
-    + rewrite E; cbn [obind]; now rewrite B.
+      cbn [decode_area]; rewrite T.
+    + destruct (wasm_deserialise _ _) eqn:DD; inversion D; reflexivity.
+    + rewrite E. unfold lift_error. now rewrite B.
+    + rewrite E. unfold lift_error. now rewrite B.
 Qed.
 
 (** Changes elsewhere in the store cannot affect lifting if the selected
@@ -55,7 +59,8 @@ Lemma read_answer_frame s s' mem ptr m m' :
   read_bytes m ptr 16 = read_bytes m' ptr 16 ->
   read_answer s mem ptr = read_answer s' mem ptr.
 Proof.
-  intros M M' R. unfold read_answer. rewrite M,M'. cbn [obind]. now rewrite R.
+  intros M M' R. unfold read_answer, lift_at. rewrite M,M'.
+  change (N.to_nat (byte_size BAnswer)) with 16%nat. now rewrite R.
 Qed.
 
 Corollary read_answer_failure s mem ptr :

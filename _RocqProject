@@ -7,6 +7,7 @@ theories/wit_parser.v
 theories/component_binary_parser.v
 theories/component_binary_parser_tests.v
 theories/component_execution.v
+theories/canonical_lifting.v
 theories/component_memory.v
 theories/stateful_host.v
 theories/return_step.v
